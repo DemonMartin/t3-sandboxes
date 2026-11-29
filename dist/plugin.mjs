@@ -17405,6 +17405,7 @@ var plugin_default = {
 							url: row.url,
 							state: row.state === "starting" && row.bootstrapped ? "running" : row.state,
 							...row.threadId ? { threadId: row.threadId } : {},
+							...row.activity?.shell && row.state !== "deleted" ? { shell: row.activity.shell } : {},
 							launchRequestId: row.id,
 							connect: action("connect", "Connect", "pair", { id: row.id }),
 							...row.state === "stopped" && !row.orphan ? { resume: action("resume", "Resume", "state", {

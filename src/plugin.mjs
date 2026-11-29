@@ -852,6 +852,11 @@ export default {
                     // Reachable as soon as its server is up, a moment before its thread is.
                     state: row.state === "starting" && row.bootstrapped ? "running" : row.state,
                     ...(row.threadId ? { threadId: row.threadId } : {}),
+                    // What the sandbox's sidebar rows looked like when the controller last read
+                    // them, so a device that is not connected shows them as they are now.
+                    ...(row.activity?.shell && row.state !== "deleted"
+                      ? { shell: row.activity.shell }
+                      : {}),
                     launchRequestId: row.id,
                     connect: action("connect", "Connect", "pair", { id: row.id }),
                     // Clients run this when the user turns to a thread of a stopped sandbox.
