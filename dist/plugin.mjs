@@ -17233,7 +17233,7 @@ async function resolveLaunch({ environments, github, input }) {
 			repository,
 			base
 		})),
-		projectTitle: primary ? short(primary.name) : "Workspace"
+		projectTitle: primary ? short(primary.name) : "No project"
 	};
 }
 // src/plugin.mjs
