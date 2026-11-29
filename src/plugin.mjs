@@ -49,16 +49,20 @@ const descriptor = (
   description: title,
   permission,
   agent,
+  // A reply must carry a JSON payload: a command that answers nothing answers null, or the host
+  // cannot read the reply and stops the plugin.
   run: (input) =>
-    call(id, () =>
-      run(
-        Object.fromEntries(
-          Object.entries(input).map(([key, value]) => [
-            key.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()),
-            value,
-          ]),
-        ),
-      ),
+    call(
+      id,
+      async () =>
+        (await run(
+          Object.fromEntries(
+            Object.entries(input).map(([key, value]) => [
+              key.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()),
+              value,
+            ]),
+          ),
+        )) ?? null,
     ),
 });
 /**

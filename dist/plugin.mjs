@@ -16820,7 +16820,7 @@ const descriptor = (id, title, run, { agent = false, permission = "environment:m
 	description: title,
 	permission,
 	agent,
-	run: (input) => call(id, () => run(Object.fromEntries(Object.entries(input).map(([key, value]) => [key.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()), value]))))
+	run: (input) => call(id, async () => await run(Object.fromEntries(Object.entries(input).map(([key, value]) => [key.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()), value]))) ?? null)
 });
 /**
 * A launch as the steps a person waits through. Each is a status block whose tone is the
