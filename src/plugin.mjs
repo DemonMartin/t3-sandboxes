@@ -16,7 +16,9 @@ import { Guest } from "./mcp.mjs";
 import { autoLaunch, launchProject, launchSandbox } from "./launch.mjs";
 import { stageAttachments, sweepAttachments } from "./attachments.mjs";
 import { createEnvironments } from "./environments.mjs";
-import { sizeChoices, sizeLabel, sizeName, sizeSpecs } from "./sizes.mjs";
+import { createGitHub } from "./github.mjs";
+import { launchOptions, resolveLaunch } from "./cloud.mjs";
+import { sizeChoices, sizeName, sizeSpecs } from "./sizes.mjs";
 class PluginError extends Schema.TaggedError()("PluginError", {
   operation: Schema.String,
   cause: Schema.Defect(),
@@ -196,8 +198,14 @@ function quoteRows(state, time = Date.now()) {
       };
     });
 }
-function settings(controller) {
+function settings(controller, environments = [], status = []) {
   const state = controller.snapshot();
+  const ids = environments.map((environment) => environment.id);
+  const movedEnvironment = (id, to) => {
+    const order = ids.filter((entry) => entry !== id);
+    order.splice(to, 0, id);
+    return order;
+  };
   return {
     title: "Sandboxes",
     blocks: [
@@ -207,9 +215,57 @@ function settings(controller) {
         text: "Each sandbox runs its own T3 environment. Use an image or Boat snapshot containing this plugin host build and your chosen agent tools. Start a sandbox here, then pair to open its thread. Docker is reachable from this computer only; use a provider HTTPS URL or a tailnet URL for your phone.",
       },
       {
+        id: "environments-about",
+        kind: "text",
+        text: "Environments are what a new chat's sandbox starts with: its repositories, a setup script (run once, then saved as a snapshot that later sandboxes start from, rebuilt when the script changes or after a week), a start script (run on every start and resume), environment variables and a size. Pick one, and add or change them, from the Environment control under the message box; picking one fills in its repositories, which you can still change per chat.",
+      },
+      {
+        id: "environments",
+        kind: "table",
+        columns: ["Environment", "Repositories", "Size", "Snapshot"],
+        rows: environments.map((environment, index) => {
+          const snapshot = status[index]?.snapshot;
+          return {
+            id: environment.id,
+            cells: [
+              environment.name,
+              environment.repositories.join(", ") || "None",
+              environment.size || "Default",
+              !environment.setup.trim()
+                ? "No setup script"
+                : snapshot
+                  ? `${snapshot.created.slice(0, 10)}${snapshot.current ? "" : " (rebuilds next start)"}`
+                  : "Built by the next sandbox",
+            ],
+            actions: [
+              ...(index > 0
+                ? [
+                    action("up", "Move up", "environment-order", {
+                      order: movedEnvironment(environment.id, index - 1),
+                    }),
+                  ]
+                : []),
+              ...(index < environments.length - 1
+                ? [
+                    action("down", "Move down", "environment-order", {
+                      order: movedEnvironment(environment.id, index + 1),
+                    }),
+                  ]
+                : []),
+              ...(snapshot
+                ? [action("reset", "Rebuild snapshot", "environment-reset", { id: environment.id })]
+                : []),
+              ...(environment.id === "default"
+                ? []
+                : [action("delete", "Delete", "environment-delete", { id: environment.id })]),
+            ],
+          };
+        }),
+      },
+      {
         id: "sizes-about",
         kind: "text",
-        text: "Sizes are the CPU and memory presets a sandbox can run with. New sandboxes use the default unless the project's sandbox environment picks another; a running sandbox can be switched from its thread's panel.",
+        text: "Sizes are the CPU and memory presets a sandbox can run with. New sandboxes use the size of their environment, or the default; a running sandbox can be switched from its thread's panel.",
       },
       {
         id: "sizes",
@@ -525,21 +581,19 @@ export default {
           (...args) => Effect.runPromise(context.secrets[key](...args)),
         ]),
       );
+      const github = createGitHub();
       const environments = yield* call("environments", () =>
-        createEnvironments(context.dataDirectory),
+        createEnvironments(context.dataDirectory, {
+          canonical: async (name) => (await github.describe(name)).name,
+        }),
       );
       const attachmentsDirectory = join(context.dataDirectory, "attachments");
       yield* call("attachments", () => sweepAttachments(attachmentsDirectory));
-      const projectRemote = async (projectId) => {
-        const project = await Effect.runPromise(context.projects.describe(String(projectId)));
-        if (!project.remoteUrl) throw new Error("This project has no Git remote.");
-        return project.remoteUrl;
-      };
       const controller = yield* call("activate", async () =>
         createController({
           directory: context.dataDirectory,
           secrets,
-          environment: async (repository) => environments.get(repository),
+          environment: async (row) => environments.forRow(row),
           // Why an operation failed, for the person running the controller; rows only carry
           // a generic message.
           diagnostic: (stage, cause) => {
@@ -626,35 +680,30 @@ export default {
           ),
           descriptor("launch-options", "What a new sandbox can be started with", async (input) => {
             const { policy, profiles, sizes, defaultSize } = controller.snapshot();
-            if (!policy.autoSandbox || !profiles[0]?.capabilities?.resize || sizes.length < 2)
-              return null;
-            // The project's environment may name its own size; otherwise the default applies.
-            const preferred = await launchProject(input)
-              .then(async (project) => (await environments.get(project.repository)).size)
-              .catch(() => "");
-            return {
-              $t3: "launch-options",
-              options: [
-                {
-                  name: "size",
-                  label: "Sandbox size",
-                  value: sizes.some((size) => size.id === preferred) ? preferred : defaultSize,
-                  ...sizeChoices(sizes),
-                },
-              ],
-            };
+            if (!policy.autoSandbox || !profiles.length) return null;
+            return launchOptions({
+              environments,
+              github,
+              sizes: profiles[0]?.capabilities?.resize ? sizes : [],
+              defaultSize,
+              input,
+            });
           }),
           // The host shows a failed command without its reason, so a client that says it reads
           // notices gets the refusal as one. Any other client must see a failure: it would take
           // an answer it does not know as leave to run the message on this machine.
           descriptor("auto-launch", "Start a new chat in its own sandbox", (input) =>
             mutate(() =>
-              autoLaunch(controller, input, async (requestId, attachments) =>
-                stageAttachments({
-                  directory: join(attachmentsDirectory, requestId),
-                  base: await Effect.runPromise(context.httpBaseUrl),
-                  attachments,
-                }),
+              autoLaunch(
+                controller,
+                input,
+                async (requestId, attachments) =>
+                  stageAttachments({
+                    directory: join(attachmentsDirectory, requestId),
+                    base: await Effect.runPromise(context.httpBaseUrl),
+                    attachments,
+                  }),
+                (picks) => resolveLaunch({ environments, github, input: picks }),
               ),
             ).catch((error) => {
               if (input.notices !== true) throw error;
@@ -665,21 +714,25 @@ export default {
               };
             }),
           ),
-          descriptor("environment-save", "Save sandbox environment", async (input) => {
-            await environments.set(await projectRemote(input.projectId), {
-              ...input,
-              size: input.size === "default" ? "" : input.size,
-            });
+          descriptor("environment-save", "Save a sandbox environment", async (input) => {
+            await environments.save(input);
+            notify();
+            return null;
+          }),
+          descriptor("environment-delete", "Remove a sandbox environment", async (input) => {
+            await environments.remove(String(input.value ?? input.id ?? ""));
+            notify();
+            return null;
+          }),
+          descriptor("environment-order", "Reorder sandbox environments", async (input) => {
+            await environments.reorder(input.order);
             notify();
             return null;
           }),
           descriptor("environment-reset", "Rebuild environment snapshot", async (input) => {
-            const repository = await projectRemote(input.projectId);
-            await controller.environmentStatus({
-              repository,
-              ...(await environments.get(repository)),
-              reset: true,
-            });
+            const environment = await environments.find(String(input.id ?? ""));
+            if (!environment) throw new Error("That environment no longer exists");
+            await controller.environmentStatus({ ...environment, reset: true });
             notify();
             return null;
           }),
@@ -913,120 +966,20 @@ export default {
               }),
           },
           {
-            id: "environment",
-            title: "Sandbox environment",
-            location: "project-settings",
-            permission: "environment:maintain",
-            read: (input = {}) =>
-              call("environment", async () => {
-                const title = "Sandbox environment";
-                let repository;
-                try {
-                  repository = await projectRemote(input.projectId);
-                } catch {
-                  return {
-                    title,
-                    blocks: [
-                      {
-                        id: "remote",
-                        kind: "text",
-                        text: "Sandboxes clone this project from its Git remote. Add an origin remote to configure an environment.",
-                      },
-                    ],
-                  };
-                }
-                const environment = await environments.get(repository);
-                const { sizes, defaultSize } = controller.snapshot();
-                const status = await controller
-                  .environmentStatus({ repository, ...environment })
-                  .catch(() => null);
-                const snapshot = status?.snapshot;
-                return {
-                  title,
-                  blocks: [
-                    {
-                      id: "about",
-                      kind: "text",
-                      text: "Every sandbox of this project starts with this environment. The setup script runs once in the fresh checkout (install, build, seed); its result is saved as a snapshot that later sandboxes start from, and is rebuilt when the script changes or after a week. The start script runs in the background every time a sandbox starts or resumes (databases, dev servers). Variables are set for the agent, its tools and both scripts.",
-                    },
-                    form(
-                      "environment",
-                      "Save environment",
-                      "environment-save",
-                      [
-                        field(
-                          "setup",
-                          "Setup script (bash, run once from the repository root)",
-                          "multiline",
-                          environment.setup,
-                        ),
-                        field(
-                          "start",
-                          "Start script (bash, run on every sandbox start)",
-                          "multiline",
-                          environment.start,
-                        ),
-                        field(
-                          "env",
-                          "Environment variables (one KEY=VALUE per line)",
-                          "multiline",
-                          environment.env,
-                        ),
-                        {
-                          name: "size",
-                          label: "Size of new sandboxes",
-                          kind: "select",
-                          value: sizes.some((size) => size.id === environment.size)
-                            ? environment.size
-                            : "default",
-                          options: [
-                            {
-                              label: `Default (${sizeLabel(sizes.find((size) => size.id === defaultSize))})`,
-                              value: "default",
-                            },
-                            ...sizes.map((size) => ({ label: sizeLabel(size), value: size.id })),
-                          ],
-                        },
-                      ],
-                      { projectId: String(input.projectId) },
-                    ),
-                    {
-                      id: "snapshot",
-                      kind: "text",
-                      text: !environment.setup.trim()
-                        ? "No setup script: sandboxes start from a plain checkout."
-                        : snapshot
-                          ? `Snapshot saved ${snapshot.created.replace("T", " ").replace("Z", " UTC")}${snapshot.current ? "" : " (out of date: the next sandbox rebuilds it)"}.`
-                          : "No snapshot yet: the next sandbox runs the setup script and saves one.",
-                    },
-                    ...(snapshot
-                      ? [
-                          {
-                            id: "snapshot-actions",
-                            kind: "actions",
-                            actions: [
-                              action(
-                                "reset",
-                                "Rebuild snapshot with the next sandbox",
-                                "environment-reset",
-                                {
-                                  projectId: String(input.projectId),
-                                },
-                              ),
-                            ],
-                          },
-                        ]
-                      : []),
-                  ],
-                };
-              }),
-          },
-          {
             id: "settings",
             title: "Sandboxes",
             location: "settings-page",
             permission: "environment:maintain",
-            read: () => Effect.succeed(settings(controller)),
+            read: () =>
+              call("settings", async () => {
+                const list = await environments.list();
+                const status = await Promise.all(
+                  list.map((environment) =>
+                    controller.environmentStatus(environment).catch(() => null),
+                  ),
+                );
+                return settings(controller, list, status);
+              }),
           },
           {
             id: "usage",

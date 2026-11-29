@@ -27,16 +27,16 @@ test("an edited size keeps its place", async (t) => {
   assert.equal(controller.snapshot().sizes[0].cpus, 2);
 });
 
-test("a renamed size keeps its place, the default and its projects", async (t) => {
+test("a renamed size keeps its place, the default and its environments", async (t) => {
   const { controller, directory } = await controllerIn(t);
   const environments = await createEnvironments(directory);
-  await environments.set("https://example.com/a/b.git", { size: "low" });
+  await environments.save({ name: "App", repositories: "a/b", size: "low" });
   const renamed = await controller.saveSize({ id: "small", cpus: 4, memoryGb: 16, previous: "low" });
   assert.deepEqual(renamed, { from: "low", to: "small" });
   await environments.renameSize(renamed.from, renamed.to);
   assert.deepEqual(ids(controller), ["small", "medium", "high"]);
   assert.equal(controller.snapshot().defaultSize, "small");
-  assert.equal((await environments.get("https://example.com/a/b.git")).size, "small");
+  assert.equal((await environments.find("app")).size, "small");
   await assert.rejects(controller.saveSize({ id: "high", cpus: 1, memoryGb: 1, previous: "small" }));
 });
 

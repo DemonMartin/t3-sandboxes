@@ -224,7 +224,7 @@ export async function createController({
               ? {
                   environment: {
                     repository: row.repository,
-                    ...(await environment(row.repository)),
+                    ...(await environment(row)),
                   },
                 }
               : {}),
@@ -333,7 +333,8 @@ export async function createController({
               repository: row.repository,
               base: row.base,
               branch: `sandbox/${row.id.slice(0, 8)}`,
-              environment: await environment(row.repository),
+              ...(row.extraRepositories?.length ? { extra: row.extraRepositories } : {}),
+              environment: { repository: row.repository, ...(await environment(row)) },
             });
             row.workspace = prepared.workspace;
             row.setup = prepared.setup;
@@ -648,19 +649,33 @@ export async function createController({
           if (usage(state.rows, state.profiles, now()).monthCost >= state.policy.monthlyBudget)
             throw new Error("Monthly estimated budget reached");
         }
-        if (
-          typeof input.repository !== "string" ||
-          !/^https:\/\/[^\s]+$|^git@[^\s]+:[^\s]+$/.test(input.repository)
-        )
+        // A chat started from an environment may have no repository at all.
+        const remote = /^https:\/\/[^\s]+$|^git@[^\s]+:[^\s]+$/;
+        const repositoryless = input.repository === null && input.sandboxEnvironment !== undefined;
+        if (!repositoryless && (typeof input.repository !== "string" || !remote.test(input.repository)))
           throw new Error("Use a Git remote");
-        if (typeof input.base !== "string" || !/^[a-f0-9]{40}$/.test(input.base))
+        if (!repositoryless && (typeof input.base !== "string" || !/^[a-f0-9]{40}$/.test(input.base)))
           throw new Error("Use the full pushed commit SHA");
+        const extraRepositories = Array.isArray(input.extraRepositories)
+          ? input.extraRepositories.slice(0, 9)
+          : [];
+        if (
+          extraRepositories.some(
+            (extra) => !remote.test(String(extra?.repository)) || !/^[a-f0-9]{40}$/.test(String(extra?.base)),
+          )
+        )
+          throw new Error("Use a Git remote and full commit SHA for every repository");
         const row = {
           id,
           name: `t3-${state.owner.slice(0, 8)}-${p.id}-${id}`,
           profile: p.id,
           title: String(input.title ?? "Sandbox").slice(0, 150),
-          size: [input.size, (await environment(input.repository)).size, state.defaultSize].find(
+          size: [
+            input.size,
+            (await environment({ repository: input.repository, sandboxEnvironment: input.sandboxEnvironment }))
+              .size,
+            state.defaultSize,
+          ].find(
             (id) => state.sizes.some((size) => size.id === id),
           ),
           ...(input.projectTitle ? { projectTitle: String(input.projectTitle).slice(0, 150) } : {}),
@@ -670,6 +685,12 @@ export async function createController({
           ...(p.choice ? { choice: p.choice } : {}),
           repository: input.repository,
           base: input.base,
+          ...(extraRepositories.length
+            ? { extraRepositories: extraRepositories.map(({ repository, base }) => ({ repository, base })) }
+            : {}),
+          ...(typeof input.sandboxEnvironment === "string"
+            ? { sandboxEnvironment: input.sandboxEnvironment.slice(0, 64) }
+            : {}),
           message: input.message ?? null,
           ...(input.attachments?.length ? { attachments: input.attachments } : {}),
           modelSelection: input.modelSelection ?? null,

@@ -3190,7 +3190,7 @@ const isReference = (u) => !!u[ReferenceTypeId];
 * @category constructors
 * @since 2.0.0
 */
-const empty$2 = () => emptyContext;
+const empty$1 = () => emptyContext;
 const emptyContext = /*#__PURE__*/ makeUnsafe$5(/*#__PURE__*/ new Map());
 /**
 * Creates a new `Context` with a single service associated to the key.
@@ -4140,7 +4140,7 @@ const isReadonlyArrayNonEmpty = isArrayNonEmpty$1;
 * @category constructors
 * @since 2.0.0
 */
-const empty$1 = () => [];
+const empty = () => [];
 /**
 * Transforms each element using a function, returning a new array.
 *
@@ -4781,7 +4781,7 @@ var FiberImpl = class {
 		}
 		this._stack.length = 0;
 		this._children = void 0;
-		this.context = empty$2();
+		this.context = empty$1();
 		const cache = this.cache;
 		if (cache.span !== void 0 || cache.stackFrame !== void 0) this.cache = {
 			...cache,
@@ -4958,7 +4958,7 @@ const fiberInterruptAs = /*#__PURE__*/ dual((args) => hasProperty(args[0], Fiber
 /** @internal */
 const fiberInterruptAll = (fibers) => withFiber$1((parent) => {
 	const annotations = fiberStackAnnotations(parent);
-	let fiberArr = empty$1();
+	let fiberArr = empty();
 	for (const fiber of fibers) {
 		fiber.interruptUnsafe(parent.id, annotations);
 		fiberArr.push(fiber);
@@ -5804,7 +5804,7 @@ const runForkWith = (context) => (effect, options) => {
 	return fiber;
 };
 /** @internal */
-const runFork$1 = /*#__PURE__*/ runForkWith(/*#__PURE__*/ empty$2());
+const runFork$1 = /*#__PURE__*/ runForkWith(/*#__PURE__*/ empty$1());
 /** @internal */
 const runPromiseExitWith = (context) => {
 	const runFork = runForkWith(context);
@@ -5824,7 +5824,7 @@ const runPromiseWith = (context) => {
 	});
 };
 /** @internal */
-const runPromise$1 = /*#__PURE__*/ runPromiseWith(/*#__PURE__*/ empty$2());
+const runPromise$1 = /*#__PURE__*/ runPromiseWith(/*#__PURE__*/ empty$1());
 /** @internal */
 const runSyncExitWith = (context) => {
 	const runFork = runForkWith(context);
@@ -5837,7 +5837,7 @@ const runSyncExitWith = (context) => {
 	};
 };
 /** @internal */
-const runSyncExit$1 = /*#__PURE__*/ runSyncExitWith(/*#__PURE__*/ empty$2());
+const runSyncExit$1 = /*#__PURE__*/ runSyncExitWith(/*#__PURE__*/ empty$1());
 const succeedTrue = /*#__PURE__*/ succeed$3(true);
 const succeedFalse = /*#__PURE__*/ succeed$3(false);
 var Latch = class {
@@ -10886,7 +10886,7 @@ const Objects = class extends ASTNodeImpl {
 					}
 				}
 				else if (parseIndexes) {
-					const keyPairs = empty$1();
+					const keyPairs = empty();
 					for (let i = 0; i < indexCount; i++) {
 						const index = indexes[i];
 						const keys = indexKeys?.[i] ?? (index.is.parameter === string ? Object.keys(record) : getIndexSignatureKeys(record, index.is.parameter, options));
@@ -15763,7 +15763,6 @@ function sizeEntry(input) {
 }
 const sizeName = (size) => `${size.id[0].toUpperCase()}${size.id.slice(1)}`;
 const sizeSpecs = (size) => `${size.cpus} cores · ${size.memoryGb} GB`;
-const sizeLabel = (size) => `${sizeName(size)} · ${sizeSpecs(size)}`;
 /** Sizes as a picker's choices: the name, the specs beside it, and how to add another. */
 const sizeChoices = (sizes) => ({
 	choices: sizes.map((size) => ({
@@ -16065,7 +16064,7 @@ async function createController({ directory, secrets, source, changed = () => {}
 						}))(sizeOf(row)) } : {},
 						...row.driverCheckout ? { environment: {
 							repository: row.repository,
-							...await environment(row.repository)
+							...await environment(row)
 						} } : {}
 					});
 					if (!made.ref) throw new Error("Provider returned no resource id");
@@ -16169,7 +16168,11 @@ async function createController({ directory, secrets, source, changed = () => {}
 							repository: row.repository,
 							base: row.base,
 							branch: `sandbox/${row.id.slice(0, 8)}`,
-							environment: await environment(row.repository)
+							...row.extraRepositories?.length ? { extra: row.extraRepositories } : {},
+							environment: {
+								repository: row.repository,
+								...await environment(row)
+							}
 						});
 						row.workspace = prepared.workspace;
 						row.setup = prepared.setup;
@@ -16458,8 +16461,12 @@ async function createController({ directory, secrets, source, changed = () => {}
 				if (!quote && !(p.hourlyRate > 0)) throw new Error("Configure an hourly rate before using a budget");
 				if (usage(state.rows, state.profiles, now()).monthCost >= state.policy.monthlyBudget) throw new Error("Monthly estimated budget reached");
 			}
-			if (typeof input.repository !== "string" || !/^https:\/\/[^\s]+$|^git@[^\s]+:[^\s]+$/.test(input.repository)) throw new Error("Use a Git remote");
-			if (typeof input.base !== "string" || !/^[a-f0-9]{40}$/.test(input.base)) throw new Error("Use the full pushed commit SHA");
+			const remote = /^https:\/\/[^\s]+$|^git@[^\s]+:[^\s]+$/;
+			const repositoryless = input.repository === null && input.sandboxEnvironment !== void 0;
+			if (!repositoryless && (typeof input.repository !== "string" || !remote.test(input.repository))) throw new Error("Use a Git remote");
+			if (!repositoryless && (typeof input.base !== "string" || !/^[a-f0-9]{40}$/.test(input.base))) throw new Error("Use the full pushed commit SHA");
+			const extraRepositories = Array.isArray(input.extraRepositories) ? input.extraRepositories.slice(0, 9) : [];
+			if (extraRepositories.some((extra) => !remote.test(String(extra?.repository)) || !/^[a-f0-9]{40}$/.test(String(extra?.base)))) throw new Error("Use a Git remote and full commit SHA for every repository");
 			const row = {
 				id,
 				name: `t3-${state.owner.slice(0, 8)}-${p.id}-${id}`,
@@ -16467,7 +16474,10 @@ async function createController({ directory, secrets, source, changed = () => {}
 				title: String(input.title ?? "Sandbox").slice(0, 150),
 				size: [
 					input.size,
-					(await environment(input.repository)).size,
+					(await environment({
+						repository: input.repository,
+						sandboxEnvironment: input.sandboxEnvironment
+					})).size,
 					state.defaultSize
 				].find((id) => state.sizes.some((size) => size.id === id)),
 				...input.projectTitle ? { projectTitle: String(input.projectTitle).slice(0, 150) } : {},
@@ -16477,6 +16487,11 @@ async function createController({ directory, secrets, source, changed = () => {}
 				...p.choice ? { choice: p.choice } : {},
 				repository: input.repository,
 				base: input.base,
+				...extraRepositories.length ? { extraRepositories: extraRepositories.map(({ repository, base }) => ({
+					repository,
+					base
+				})) } : {},
+				...typeof input.sandboxEnvironment === "string" ? { sandboxEnvironment: input.sandboxEnvironment.slice(0, 64) } : {},
 				message: input.message ?? null,
 				...input.attachments?.length ? { attachments: input.attachments } : {},
 				modelSelection: input.modelSelection ?? null,
@@ -16697,7 +16712,7 @@ const firstLine = (message) => message.trim().split("\n", 1)[0].replace(/\s+/g, 
 * wanted but cannot be started, so the message never silently runs unsandboxed. `stage` keeps
 * the message's attachments for the launch and returns what the sandbox record holds of them.
 */
-async function autoLaunch(controller, input, stage = async () => []) {
+async function autoLaunch(controller, input, stage = async () => [], resolve = async () => null) {
 	const { policy, profiles, rows } = controller.snapshot();
 	if (!policy.autoSandbox || !profiles.length) return null;
 	if (!/^[a-f0-9-]{36}$/.test(input.requestId ?? "")) throw new Error("Invalid launch request id");
@@ -16705,13 +16720,29 @@ async function autoLaunch(controller, input, stage = async () => []) {
 		if (typeof input.message !== "string" || !input.message.trim()) throw new Error("Write a first message to start the sandbox with.");
 		if (input.hasAttachments) throw new Error("A sandbox cannot start from the context attached to this message. Remove it (images and files are fine), or switch Run on to this machine.");
 		const attachments = attachmentRequests(input.attachments);
+		const modelSelection = typeof input.modelSelection === "string" && input.modelSelection ? JSON.parse(input.modelSelection) : input.modelSelection;
+		const picked = await resolve(input);
+		if (picked) {
+			await controller.create({
+				...input,
+				...picked,
+				profile: profiles[0].id,
+				title: firstLine(input.message),
+				autoTitle: true,
+				modelSelection,
+				attachments: await stage(input.requestId, attachments)
+			});
+			return {
+				$t3: "environment-launch",
+				requestId: input.requestId
+			};
+		}
 		const project = await launchProject(input).catch(() => {
 			throw new Error("A sandbox needs a Git project with an origin remote. Switch Run on to this machine to work here.");
 		});
 		await git(project.directory, "fetch", "--prune", "origin");
 		const branch = typeof input.branch === "string" && /^[A-Za-z0-9._\/-]+$/.test(input.branch) ? input.branch.replace(/^origin\//, "") : await git(project.directory, "rev-parse", "--abbrev-ref", "HEAD");
 		const base = await git(project.directory, "rev-parse", "--verify", "--quiet", `refs/remotes/origin/${branch}`).catch(() => "") || await git(project.directory, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD").catch(() => "") || (await git(project.directory, "ls-remote", "origin", "HEAD")).split(/\s/, 1)[0];
-		const modelSelection = typeof input.modelSelection === "string" && input.modelSelection ? JSON.parse(input.modelSelection) : input.modelSelection;
 		await controller.create({
 			...input,
 			...project,
@@ -16729,57 +16760,480 @@ async function autoLaunch(controller, input, stage = async () => []) {
 	};
 }
 // src/environments.mjs
-/** `https://github.com/Owner/Repo.git` and `git@github.com:owner/repo` name the same environment. */
+/** `https://github.com/Owner/Repo.git` and `git@github.com:owner/repo` name the same repository. */
 function repositoryKey(remote) {
 	return String(remote).trim().replace(/^[a-z+]+:\/\//i, "").replace(/^[^@/]+@/, "").replace(":", "/").replace(/\.git$/i, "").replace(/\/+$/, "").toLowerCase();
 }
-const empty = Object.freeze({
+/** `owner/repo` of a GitHub remote or name, as written; null for anything else. */
+function repositoryName(value) {
+	const match = String(value).trim().replace(/\.git$/i, "").replace(/\/+$/, "").match(/^(?:(?:https:\/\/|git@)github\.com[/:])?([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/);
+	return match && ![".", ".."].includes(match[2]) ? `${match[1]}/${match[2]}` : null;
+}
+const DEFAULT_ENVIRONMENT = "default";
+const fields = [
+	"setup",
+	"start",
+	"env",
+	"size"
+];
+const blank = Object.freeze({
 	setup: "",
 	start: "",
 	env: "",
 	size: ""
 });
+const defaultEnvironment = () => ({
+	id: DEFAULT_ENVIRONMENT,
+	name: "Default",
+	repositories: [],
+	...blank
+});
+/** A short id for a name, unique among `taken`. */
+function idFor(name, taken) {
+	const base = String(name).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "environment";
+	let id = /^[a-z]/.test(base) ? base : `env-${base}`;
+	for (let n = 2; taken.includes(id); n++) id = `${base}-${n}`;
+	return id;
+}
+function repositoriesOf(input) {
+	const raw = Array.isArray(input) ? input : String(input ?? "").split(/[\n,\s]+/);
+	const names = [];
+	for (const entry of raw.map((value) => String(value).trim()).filter(Boolean)) {
+		const name = repositoryName(entry);
+		if (!name) throw new Error(`Not a GitHub repository: ${entry.slice(0, 80)}`);
+		if (!names.some((known) => known.toLowerCase() === name.toLowerCase())) names.push(name);
+	}
+	if (names.length > 10) throw new Error("An environment holds at most 10 repositories");
+	return names;
+}
+function checkVariables(env) {
+	for (const line of env.split("\n")) {
+		const entry = line.trim();
+		if (entry && !entry.startsWith("#") && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(entry)) throw new Error("Environment variables are one KEY=VALUE per line");
+	}
+}
 /**
-* One environment per repository: a setup script (run once, then snapshotted by
-* drivers that can), a start script (run on every sandbox start) and extra
-* environment variables. Kept in the plugin's private data directory.
+* Named environments a sandbox starts in, as in Claude Code's and Codex's cloud: the
+* repositories a new chat starts with, a setup script (run once, then snapshotted by drivers
+* that can), a start script (run on every sandbox start), extra environment variables and a
+* size. "Default" always exists and starts empty. Kept in the plugin's private data directory
+* and read on every use, so the file can also be edited by hand.
+*
+* Earlier versions kept one environment per repository; such a file is read as one named
+* environment per repository. `canonical` turns a lowercased `owner/repo` into the name as
+* GitHub writes it, for those.
 */
-async function createEnvironments(directory) {
+async function createEnvironments(directory, { canonical = async (name) => name } = {}) {
 	const file = join(directory, "environments.json");
 	const load = async () => {
+		let stored;
 		try {
-			return JSON.parse(await readFile(file, "utf8"));
+			stored = JSON.parse(await readFile(file, "utf8"));
 		} catch (error) {
 			if (error.code !== "ENOENT") throw error;
-			return {};
+			stored = {
+				version: 2,
+				environments: []
+			};
 		}
-	};
-	return {
-		get: async (remote) => ({
-			...empty,
-			...(await load())[repositoryKey(remote)]
-		}),
-		async set(remote, input) {
-			const value = Object.fromEntries(Object.keys(empty).map((key) => [key, String(input[key] ?? "").replaceAll("\r\n", "\n")]));
-			for (const line of value.env.split("\n")) {
-				const entry = line.trim();
-				if (entry && !entry.startsWith("#") && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(entry)) throw new Error("Environment variables are one KEY=VALUE per line");
+		if (stored.version !== 2) {
+			const environments = [];
+			for (const [key, value] of Object.entries(stored)) {
+				const name = repositoryName(key.replace(/^github\.com\//, ""));
+				if (!name) continue;
+				const repository = await canonical(name).catch(() => name);
+				environments.push({
+					id: idFor(repository.split("/")[1], environments.map((e) => e.id).concat("default")),
+					name: repository.split("/")[1],
+					repositories: [repository],
+					...blank,
+					...Object.fromEntries(fields.map((field) => [field, String(value?.[field] ?? "")]))
+				});
 			}
-			await atomic(file, {
-				...await load(),
-				[repositoryKey(remote)]: value
-			});
+			stored = {
+				version: 2,
+				environments
+			};
+			await atomic(file, stored);
+		}
+		const environments = stored.environments.filter((e) => e && typeof e.id === "string");
+		if (!environments.some((e) => e.id === "default")) environments.unshift(defaultEnvironment());
+		return environments.map((e) => ({
+			...blank,
+			repositories: [],
+			...e
+		}));
+	};
+	const write = (environments) => atomic(file, {
+		version: 2,
+		environments
+	});
+	const find = async (id) => (await load()).find((e) => e.id === id) ?? null;
+	/** The first environment that names this repository, else Default. */
+	const forRepository = async (remote) => {
+		const all = await load();
+		const key = repositoryKey(remote);
+		return all.find((e) => e.repositories.some((name) => `github.com/${name.toLowerCase()}` === key)) ?? all.find((e) => e.id === "default");
+	};
+	const lastFile = join(directory, "last-environment.json");
+	return {
+		list: load,
+		find,
+		forRepository,
+		/** The environment the last chat without a project started in, for the next one. */
+		async lastUsed() {
+			try {
+				return JSON.parse(await readFile(lastFile, "utf8")).id ?? null;
+			} catch {
+				return null;
+			}
 		},
-		/** A renamed size keeps the projects that picked it. */
+		remember: (id) => atomic(lastFile, { id }),
+		/** What a sandbox row runs in: the environment it was started with, or for rows from before
+		* named environments, the one of its repository. */
+		async forRow(row) {
+			return row.sandboxEnvironment && await find(row.sandboxEnvironment) || (row.repository ? await forRepository(row.repository) : await find("default"));
+		},
+		/** Adds an environment, or with `previous` changes that one in place. Returns its id. */
+		async save(input) {
+			const all = await load();
+			const previous = input.previous ? all.find((e) => e.id === input.previous) : null;
+			if (input.previous && !previous) throw new Error("That environment no longer exists");
+			const name = String(input.name ?? previous?.name ?? "").trim().slice(0, 60);
+			if (!name) throw new Error("Give the environment a name");
+			if (all.some((e) => e !== previous && e.name.toLowerCase() === name.toLowerCase())) throw new Error(`An environment named ${name} already exists`);
+			const value = {
+				id: previous?.id ?? idFor(name, all.map((e) => e.id)),
+				name,
+				repositories: input.repositories === void 0 ? previous?.repositories ?? [] : repositoriesOf(input.repositories),
+				...Object.fromEntries(fields.map((field) => [field, String(input[field] ?? previous?.[field] ?? "").replaceAll("\r\n", "\n")]))
+			};
+			if (value.size === "default") value.size = "";
+			checkVariables(value.env);
+			await write(previous ? all.map((e) => e === previous ? value : e) : [...all, value]);
+			return value.id;
+		},
+		async remove(id) {
+			if (id === "default") throw new Error("The Default environment cannot be removed");
+			const all = await load();
+			if (!all.some((e) => e.id === id)) throw new Error("That environment no longer exists");
+			await write(all.filter((e) => e.id !== id));
+		},
+		/** Puts the environments in this order; every one must be named once. */
+		async reorder(order) {
+			const all = await load();
+			if (!Array.isArray(order) || order.length !== all.length || new Set(order).size !== all.length || !order.every((id) => all.some((e) => e.id === id))) throw new Error("Name every environment once to reorder them");
+			await write(order.map((id) => all.find((e) => e.id === id)));
+		},
+		/** A renamed size keeps the environments that picked it. */
 		async renameSize(from, to) {
 			const all = await load();
 			let changed = false;
-			for (const value of Object.values(all)) if (value?.size === from) {
+			for (const value of all) if (value.size === from) {
 				value.size = to;
 				changed = true;
 			}
-			if (changed) await atomic(file, all);
+			if (changed) await write(all);
 		}
+	};
+}
+// src/github.mjs
+const REPOSITORY_TTL = 3e5;
+const BRANCH_TTL = 6e4;
+const LIMIT = 200;
+/**
+* The repositories and branches a new chat can start from, read from GitHub with the `gh` CLI
+* of the machine running the plugin (its login or GH_TOKEN). Nothing is cloned here: a sandbox
+* clones what it is given. Answers are kept for a few minutes so pickers open at once.
+*/
+function createGitHub({ run = (args) => command("gh", args, { timeout: 3e4 }) } = {}) {
+	let repositories = null;
+	const branches = /* @__PURE__ */ new Map();
+	const api = async (path, fields) => (await run([
+		"api",
+		"--paginate",
+		path,
+		"--jq",
+		`.[] | {${fields}}`
+	])).split("\n").filter(Boolean).map((line) => JSON.parse(line));
+	const list = async () => {
+		if (repositories && Date.now() - repositories.at < REPOSITORY_TTL) return repositories.value;
+		const pending = repositories?.pending ?? api("user/repos?per_page=100&sort=pushed&affiliation=owner,collaborator,organization_member", "full_name, default_branch, private, archived, description").then((rows) => rows.filter((row) => !row.archived).slice(0, LIMIT).map((row) => ({
+			name: row.full_name,
+			defaultBranch: row.default_branch || "main",
+			private: row.private === true,
+			description: String(row.description ?? "").slice(0, 120)
+		}))).then((value) => {
+			repositories = {
+				at: Date.now(),
+				value
+			};
+			return value;
+		}).catch((error) => {
+			if (repositories) repositories.pending = void 0;
+			throw error;
+		});
+		repositories = {
+			...repositories ?? {
+				at: 0,
+				value: []
+			},
+			pending
+		};
+		return repositories.value.length ? repositories.value : pending;
+	};
+	/** One repository as GitHub names it, also when it is not in the user's own list. */
+	const describe = async (name) => {
+		const known = (await list().catch(() => [])).find((row) => row.name.toLowerCase() === String(name).toLowerCase());
+		if (known) return known;
+		const row = JSON.parse(await run(["api", `repos/${name}`]));
+		return {
+			name: row.full_name,
+			defaultBranch: row.default_branch || "main",
+			private: row.private === true,
+			description: String(row.description ?? "").slice(0, 120)
+		};
+	};
+	return {
+		list,
+		describe,
+		/** Branch names, the default branch first. */
+		async branches(name) {
+			const cached = branches.get(name.toLowerCase());
+			if (cached && Date.now() - cached.at < BRANCH_TTL) return cached.value;
+			const [repository, rows] = await Promise.all([describe(name), api(`repos/${name}/branches?per_page=100`, "name")]);
+			const value = [repository.defaultBranch, ...rows.map((row) => row.name).filter((branch) => branch !== repository.defaultBranch)].slice(0, 300);
+			branches.set(name.toLowerCase(), {
+				at: Date.now(),
+				value
+			});
+			return value;
+		},
+		/** The commit a branch points at now. */
+		async head(name, branch) {
+			const sha = await run([
+				"api",
+				`repos/${name}/commits/${encodeURIComponent(branch)}`,
+				"--jq",
+				".sha"
+			]);
+			if (!/^[a-f0-9]{40}$/.test(sha)) throw new Error(`${name} has no branch ${branch}`);
+			return sha;
+		}
+	};
+}
+/** The clone URL of a GitHub `owner/repo`. */
+const cloneUrl = (name) => `https://github.com/${name}.git`;
+// src/cloud.mjs
+const list = (value) => String(value ?? "").split("\n").map((entry) => entry.trim()).filter(Boolean);
+const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+const short = (name) => name.split("/")[1] ?? name;
+/** `owner/repo` of the GitHub project a draft was opened in, or null (no project, no remote). */
+async function projectRepository(projectDirectory) {
+	if (typeof projectDirectory !== "string" || !isAbsolute(projectDirectory)) return null;
+	const remote = await command("git", [
+		"-C",
+		projectDirectory,
+		"remote",
+		"get-url",
+		"origin"
+	], { timeout: 1e4 }).catch(() => "");
+	return remote ? repositoryName(remote) : null;
+}
+/** The repositories an environment starts a chat with; Default starts with the project's own. */
+function startingRepositories(environment, project) {
+	if (environment.repositories.length) return environment.repositories;
+	return environment.id === "default" && project ? [project] : [];
+}
+/**
+* The environment a new draft starts with: the one that names the project's repository, else
+* Default for a project; without a project, the one used last.
+*/
+async function startingEnvironment(environments, project) {
+	if (project) return environments.forRepository(`https://github.com/${project}`);
+	const all = await environments.list();
+	const last = await environments.lastUsed();
+	return all.find((e) => e.id === last) ?? all.find((e) => e.id === "default");
+}
+const repositoryDescription = (environment) => environment.repositories.length ? environment.repositories.map(short).join(", ").slice(0, 200) : environment.id === "default" ? "The project's repository, or none" : "No repositories";
+/**
+* What the composer offers before a sandbox chat's first send: where it runs (environment),
+* what it works on (repositories, several allowed) and from which branch, and its size.
+* Picking an environment fills in its repositories and size; the user can change both after.
+*/
+async function launchOptions({ environments, github, sizes, defaultSize, input }) {
+	const picked = input.picked && typeof input.picked === "object" ? input.picked : {};
+	const project = await projectRepository(input.projectDirectory);
+	const all = await environments.list();
+	const fallback = await startingEnvironment(environments, project);
+	const environment = all.find((e) => e.id === picked.environment) ?? fallback;
+	const sizeOf = (e) => sizes.some((size) => size.id === e.size) ? e.size : defaultSize;
+	const repositories = picked.repositories === void 0 ? startingRepositories(environment, project) : list(picked.repositories);
+	const known = await github.list().catch(() => []);
+	const names = [];
+	const add = (name) => {
+		if (name && !names.some((entry) => same(entry, name))) names.push(name);
+	};
+	repositories.forEach(add);
+	if (project) add(project);
+	all.flatMap((e) => e.repositories).forEach(add);
+	known.forEach((row) => add(row.name));
+	const details = new Map(known.map((row) => [row.name.toLowerCase(), row]));
+	const options = [{
+		name: "environment",
+		label: "Environment",
+		icon: "environment",
+		value: environment.id,
+		choices: all.map((e) => ({
+			label: e.name,
+			value: e.id,
+			description: repositoryDescription(e),
+			sets: {
+				repositories: startingRepositories(e, project).join("\n"),
+				size: sizeOf(e)
+			},
+			edit: {
+				name: e.name,
+				repositories: e.repositories.join("\n"),
+				size: e.size || "default",
+				env: e.env,
+				setup: e.setup,
+				start: e.start
+			},
+			...e.id === "default" ? {} : { removable: true }
+		})),
+		create: {
+			label: "New environment",
+			command: "environment-save",
+			input: {},
+			remove: "environment-delete",
+			reorder: "environment-order",
+			fields: [
+				{
+					name: "name",
+					label: "Name",
+					kind: "text",
+					required: true
+				},
+				{
+					name: "repositories",
+					label: "Repositories (owner/repo, one per line)",
+					kind: "multiline",
+					value: repositories.join("\n")
+				},
+				{
+					name: "size",
+					label: "Size",
+					kind: "select",
+					value: "default",
+					options: [{
+						label: "Default size",
+						value: "default"
+					}, ...sizes.map((size) => ({
+						label: size.id,
+						value: size.id
+					}))]
+				},
+				{
+					name: "env",
+					label: "Environment variables (KEY=VALUE per line)",
+					kind: "multiline"
+				},
+				{
+					name: "setup",
+					label: "Setup script (runs once, then snapshotted)",
+					kind: "multiline"
+				},
+				{
+					name: "start",
+					label: "Start script (runs on every start)",
+					kind: "multiline"
+				}
+			]
+		}
+	}, {
+		name: "repositories",
+		label: "Repositories",
+		icon: "repository",
+		multiple: true,
+		placeholder: "No repository",
+		value: repositories.map((name) => names.find((entry) => same(entry, name))).filter(Boolean).join("\n"),
+		choices: names.slice(0, 300).map((name) => {
+			const row = details.get(name.toLowerCase());
+			return {
+				label: short(name),
+				value: name,
+				description: [name.split("/")[0], row?.private ? "private" : null].filter(Boolean).join(" · ")
+			};
+		})
+	}];
+	const primary = repositories[0];
+	if (primary && !(project && same(primary, project))) {
+		const branches = await github.branches(primary).catch(async () => [(await github.describe(primary).catch(() => null))?.defaultBranch ?? "main"]);
+		options.push({
+			name: "ref",
+			label: `Branch of ${short(primary)}`,
+			icon: "branch",
+			value: branches[0],
+			choices: branches.map((branch) => ({
+				label: branch,
+				value: branch
+			}))
+		});
+	}
+	if (sizes.length >= 2) options.push({
+		name: "size",
+		label: "Sandbox size",
+		icon: "size",
+		value: sizeOf(environment),
+		...sizeChoices(sizes)
+	});
+	return {
+		$t3: "launch-options",
+		options
+	};
+}
+/**
+* What a sandbox chat starts with, from the picks the composer sent: the environment, and each
+* repository with the commit to start from. The first repository is the one the chat works in;
+* the others are checked out beside it. Null when the composer sent no picks (an older client):
+* the caller then starts from the project as before.
+*/
+async function resolveLaunch({ environments, github, input }) {
+	if (typeof input.repositories !== "string") return null;
+	const environment = await environments.find(String(input.environment ?? "")) ?? await environments.find("default");
+	const project = await projectRepository(input.projectDirectory);
+	const names = list(input.repositories);
+	if (names.length > 10) throw new Error("Pick at most 10 repositories");
+	const repositories = [];
+	for (const [index, wanted] of names.entries()) {
+		if (!repositoryName(wanted)) throw new Error(`Not a GitHub repository: ${wanted.slice(0, 80)}`);
+		const repository = await github.describe(wanted).catch(() => {
+			throw new Error(`GitHub does not show ${wanted}, or this machine cannot read it`);
+		});
+		let branch = repository.defaultBranch;
+		if (index === 0) {
+			const asked = typeof input.ref === "string" && input.ref ? input.ref : project && same(project, repository.name) && typeof input.branch === "string" ? input.branch.replace(/^origin\//, "") : "";
+			if (asked && /^[A-Za-z0-9._\/-]+$/.test(asked)) branch = asked;
+		}
+		const base = await github.head(repository.name, branch).catch(() => github.head(repository.name, repository.defaultBranch));
+		repositories.push({
+			name: repository.name,
+			repository: cloneUrl(repository.name),
+			base
+		});
+	}
+	await environments.remember(environment.id);
+	const [primary, ...extra] = repositories;
+	return {
+		sandboxEnvironment: environment.id,
+		repository: primary?.repository ?? null,
+		base: primary?.base ?? null,
+		extraRepositories: extra.map(({ repository, base }) => ({
+			repository,
+			base
+		})),
+		projectTitle: primary ? short(primary.name) : "Workspace"
 	};
 }
 // src/plugin.mjs
@@ -16921,8 +17375,14 @@ function quoteRows(state, time = Date.now()) {
 		};
 	});
 }
-function settings(controller) {
+function settings(controller, environments = [], status = []) {
 	const state = controller.snapshot();
+	const ids = environments.map((environment) => environment.id);
+	const movedEnvironment = (id, to) => {
+		const order = ids.filter((entry) => entry !== id);
+		order.splice(to, 0, id);
+		return order;
+	};
 	return {
 		title: "Sandboxes",
 		blocks: [
@@ -16932,9 +17392,42 @@ function settings(controller) {
 				text: "Each sandbox runs its own T3 environment. Use an image or Boat snapshot containing this plugin host build and your chosen agent tools. Start a sandbox here, then pair to open its thread. Docker is reachable from this computer only; use a provider HTTPS URL or a tailnet URL for your phone."
 			},
 			{
+				id: "environments-about",
+				kind: "text",
+				text: "Environments are what a new chat's sandbox starts with: its repositories, a setup script (run once, then saved as a snapshot that later sandboxes start from, rebuilt when the script changes or after a week), a start script (run on every start and resume), environment variables and a size. Pick one, and add or change them, from the Environment control under the message box; picking one fills in its repositories, which you can still change per chat."
+			},
+			{
+				id: "environments",
+				kind: "table",
+				columns: [
+					"Environment",
+					"Repositories",
+					"Size",
+					"Snapshot"
+				],
+				rows: environments.map((environment, index) => {
+					const snapshot = status[index]?.snapshot;
+					return {
+						id: environment.id,
+						cells: [
+							environment.name,
+							environment.repositories.join(", ") || "None",
+							environment.size || "Default",
+							!environment.setup.trim() ? "No setup script" : snapshot ? `${snapshot.created.slice(0, 10)}${snapshot.current ? "" : " (rebuilds next start)"}` : "Built by the next sandbox"
+						],
+						actions: [
+							...index > 0 ? [action("up", "Move up", "environment-order", { order: movedEnvironment(environment.id, index - 1) })] : [],
+							...index < environments.length - 1 ? [action("down", "Move down", "environment-order", { order: movedEnvironment(environment.id, index + 1) })] : [],
+							...snapshot ? [action("reset", "Rebuild snapshot", "environment-reset", { id: environment.id })] : [],
+							...environment.id === "default" ? [] : [action("delete", "Delete", "environment-delete", { id: environment.id })]
+						]
+					};
+				})
+			},
+			{
 				id: "sizes-about",
 				kind: "text",
-				text: "Sizes are the CPU and memory presets a sandbox can run with. New sandboxes use the default unless the project's sandbox environment picks another; a running sandbox can be switched from its thread's panel."
+				text: "Sizes are the CPU and memory presets a sandbox can run with. New sandboxes use the size of their environment, or the default; a running sandbox can be switched from its thread's panel."
 			},
 			{
 				id: "sizes",
@@ -17202,18 +17695,14 @@ var plugin_default = {
 			"set",
 			"remove"
 		].map((key) => [key, (...args) => runPromise(context.secrets[key](...args))]));
-		const environments = yield* call("environments", () => createEnvironments(context.dataDirectory));
+		const github = createGitHub();
+		const environments = yield* call("environments", () => createEnvironments(context.dataDirectory, { canonical: async (name) => (await github.describe(name)).name }));
 		const attachmentsDirectory = join(context.dataDirectory, "attachments");
 		yield* call("attachments", () => sweepAttachments(attachmentsDirectory));
-		const projectRemote = async (projectId) => {
-			const project = await runPromise(context.projects.describe(String(projectId)));
-			if (!project.remoteUrl) throw new Error("This project has no Git remote.");
-			return project.remoteUrl;
-		};
 		const controller = yield* call("activate", async () => createController({
 			directory: context.dataDirectory,
 			secrets,
-			environment: async (repository) => environments.get(repository),
+			environment: async (row) => environments.forRow(row),
 			diagnostic: (stage, cause) => {
 				const line = `${(/* @__PURE__ */ new Date()).toISOString()} ${stage ?? "operation"}: ${String(cause?.stack ?? cause).slice(0, 2e3)}\n`;
 				appendFile(join(context.dataDirectory, "diagnostics.log"), line, { mode: 384 }).catch(() => {});
@@ -17283,22 +17772,23 @@ var plugin_default = {
 				descriptor("launch", "Start a sandboxed project thread", (input) => mutate(() => launchSandbox(controller, input))),
 				descriptor("launch-options", "What a new sandbox can be started with", async (input) => {
 					const { policy, profiles, sizes, defaultSize } = controller.snapshot();
-					if (!policy.autoSandbox || !profiles[0]?.capabilities?.resize || sizes.length < 2) return null;
-					const preferred = await launchProject(input).then(async (project) => (await environments.get(project.repository)).size).catch(() => "");
-					return {
-						$t3: "launch-options",
-						options: [{
-							name: "size",
-							label: "Sandbox size",
-							value: sizes.some((size) => size.id === preferred) ? preferred : defaultSize,
-							...sizeChoices(sizes)
-						}]
-					};
+					if (!policy.autoSandbox || !profiles.length) return null;
+					return launchOptions({
+						environments,
+						github,
+						sizes: profiles[0]?.capabilities?.resize ? sizes : [],
+						defaultSize,
+						input
+					});
 				}),
 				descriptor("auto-launch", "Start a new chat in its own sandbox", (input) => mutate(() => autoLaunch(controller, input, async (requestId, attachments) => stageAttachments({
 					directory: join(attachmentsDirectory, requestId),
 					base: await runPromise(context.httpBaseUrl),
 					attachments
+				}), (picks) => resolveLaunch({
+					environments,
+					github,
+					input: picks
 				}))).catch((error) => {
 					if (input.notices !== true) throw error;
 					return {
@@ -17307,19 +17797,26 @@ var plugin_default = {
 						text: String(error?.message || "The sandbox could not be started.").slice(0, 500)
 					};
 				})),
-				descriptor("environment-save", "Save sandbox environment", async (input) => {
-					await environments.set(await projectRemote(input.projectId), {
-						...input,
-						size: input.size === "default" ? "" : input.size
-					});
+				descriptor("environment-save", "Save a sandbox environment", async (input) => {
+					await environments.save(input);
+					notify();
+					return null;
+				}),
+				descriptor("environment-delete", "Remove a sandbox environment", async (input) => {
+					await environments.remove(String(input.value ?? input.id ?? ""));
+					notify();
+					return null;
+				}),
+				descriptor("environment-order", "Reorder sandbox environments", async (input) => {
+					await environments.reorder(input.order);
 					notify();
 					return null;
 				}),
 				descriptor("environment-reset", "Rebuild environment snapshot", async (input) => {
-					const repository = await projectRemote(input.projectId);
+					const environment = await environments.find(String(input.id ?? ""));
+					if (!environment) throw new Error("That environment no longer exists");
 					await controller.environmentStatus({
-						repository,
-						...await environments.get(repository),
+						...environment,
 						reset: true
 					});
 					notify();
@@ -17492,77 +17989,15 @@ var plugin_default = {
 					})
 				},
 				{
-					id: "environment",
-					title: "Sandbox environment",
-					location: "project-settings",
-					permission: "environment:maintain",
-					read: (input = {}) => call("environment", async () => {
-						const title = "Sandbox environment";
-						let repository;
-						try {
-							repository = await projectRemote(input.projectId);
-						} catch {
-							return {
-								title,
-								blocks: [{
-									id: "remote",
-									kind: "text",
-									text: "Sandboxes clone this project from its Git remote. Add an origin remote to configure an environment."
-								}]
-							};
-						}
-						const environment = await environments.get(repository);
-						const { sizes, defaultSize } = controller.snapshot();
-						const snapshot = (await controller.environmentStatus({
-							repository,
-							...environment
-						}).catch(() => null))?.snapshot;
-						return {
-							title,
-							blocks: [
-								{
-									id: "about",
-									kind: "text",
-									text: "Every sandbox of this project starts with this environment. The setup script runs once in the fresh checkout (install, build, seed); its result is saved as a snapshot that later sandboxes start from, and is rebuilt when the script changes or after a week. The start script runs in the background every time a sandbox starts or resumes (databases, dev servers). Variables are set for the agent, its tools and both scripts."
-								},
-								form("environment", "Save environment", "environment-save", [
-									field("setup", "Setup script (bash, run once from the repository root)", "multiline", environment.setup),
-									field("start", "Start script (bash, run on every sandbox start)", "multiline", environment.start),
-									field("env", "Environment variables (one KEY=VALUE per line)", "multiline", environment.env),
-									{
-										name: "size",
-										label: "Size of new sandboxes",
-										kind: "select",
-										value: sizes.some((size) => size.id === environment.size) ? environment.size : "default",
-										options: [{
-											label: `Default (${sizeLabel(sizes.find((size) => size.id === defaultSize))})`,
-											value: "default"
-										}, ...sizes.map((size) => ({
-											label: sizeLabel(size),
-											value: size.id
-										}))]
-									}
-								], { projectId: String(input.projectId) }),
-								{
-									id: "snapshot",
-									kind: "text",
-									text: !environment.setup.trim() ? "No setup script: sandboxes start from a plain checkout." : snapshot ? `Snapshot saved ${snapshot.created.replace("T", " ").replace("Z", " UTC")}${snapshot.current ? "" : " (out of date: the next sandbox rebuilds it)"}.` : "No snapshot yet: the next sandbox runs the setup script and saves one."
-								},
-								...snapshot ? [{
-									id: "snapshot-actions",
-									kind: "actions",
-									actions: [action("reset", "Rebuild snapshot with the next sandbox", "environment-reset", { projectId: String(input.projectId) })]
-								}] : []
-							]
-						};
-					})
-				},
-				{
 					id: "settings",
 					title: "Sandboxes",
 					location: "settings-page",
 					permission: "environment:maintain",
-					read: () => succeed$1(settings(controller))
+					read: () => call("settings", async () => {
+						const list = await environments.list();
+						const status = await Promise.all(list.map((environment) => controller.environmentStatus(environment).catch(() => null)));
+						return settings(controller, list, status);
+					})
 				},
 				{
 					id: "usage",

@@ -57,7 +57,13 @@ const firstLine = (message) => message.trim().split("\n", 1)[0].replace(/\s+/g, 
  * wanted but cannot be started, so the message never silently runs unsandboxed. `stage` keeps
  * the message's attachments for the launch and returns what the sandbox record holds of them.
  */
-export async function autoLaunch(controller, input, stage = async () => []) {
+export async function autoLaunch(
+  controller,
+  input,
+  stage = async () => [],
+  /** What the composer's picks start the chat with; null when it sent none. */
+  resolve = async () => null,
+) {
   const { policy, profiles, rows } = controller.snapshot();
   if (!policy.autoSandbox || !profiles.length) return null;
   if (!/^[a-f0-9-]{36}$/.test(input.requestId ?? "")) throw new Error("Invalid launch request id");
@@ -70,6 +76,23 @@ export async function autoLaunch(controller, input, stage = async () => []) {
         "A sandbox cannot start from the context attached to this message. Remove it (images and files are fine), or switch Run on to this machine.",
       );
     const attachments = attachmentRequests(input.attachments);
+    const modelSelection =
+      typeof input.modelSelection === "string" && input.modelSelection
+        ? JSON.parse(input.modelSelection)
+        : input.modelSelection;
+    const picked = await resolve(input);
+    if (picked) {
+      await controller.create({
+        ...input,
+        ...picked,
+        profile: profiles[0].id,
+        title: firstLine(input.message),
+        autoTitle: true,
+        modelSelection,
+        attachments: await stage(input.requestId, attachments),
+      });
+      return { $t3: "environment-launch", requestId: input.requestId };
+    }
     const project = await launchProject(input).catch(() => {
       throw new Error(
         "A sandbox needs a Git project with an origin remote. Switch Run on to this machine to work here.",
@@ -98,10 +121,6 @@ export async function autoLaunch(controller, input, stage = async () => []) {
         "refs/remotes/origin/HEAD",
       ).catch(() => "")) ||
       (await git(project.directory, "ls-remote", "origin", "HEAD")).split(/\s/, 1)[0];
-    const modelSelection =
-      typeof input.modelSelection === "string" && input.modelSelection
-        ? JSON.parse(input.modelSelection)
-        : input.modelSelection;
     await controller.create({
       ...input,
       ...project,

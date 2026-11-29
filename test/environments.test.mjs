@@ -7,31 +7,68 @@ import { createEnvironments, repositoryKey } from "../src/environments.mjs";
 import { autoLaunch } from "../src/launch.mjs";
 import { policy } from "../src/policy.mjs";
 
-test("one environment per repository, however its remote is written", async () => {
+test("named environments: Default always, repositories by name, scripts and variables", async () => {
   assert.equal(repositoryKey("https://github.com/Owner/Repo.git"), "github.com/owner/repo");
   assert.equal(repositoryKey("git@github.com:owner/repo"), "github.com/owner/repo");
   const directory = await mkdtemp(join(tmpdir(), "environments-"));
   const environments = await createEnvironments(directory);
-  assert.deepEqual(await environments.get("https://github.com/o/r"), {
-    setup: "",
-    start: "",
-    env: "",
-    size: "",
-  });
-  await environments.set("https://github.com/O/R.git", {
+  assert.deepEqual(
+    (await environments.list()).map((e) => [e.id, e.name, e.repositories]),
+    [["default", "Default", []]],
+  );
+  const id = await environments.save({
+    name: "Web app",
+    repositories: "acme/web\nhttps://github.com/acme/api.git\nacme/WEB",
     setup: "pnpm install\r\npnpm build",
     env: "# comment\nTOKEN=a=b\n",
+    size: "default",
   });
+  assert.equal(id, "web-app");
   const reopened = await createEnvironments(directory);
-  assert.deepEqual(await reopened.get("git@github.com:o/r.git"), {
-    setup: "pnpm install\npnpm build",
-    start: "",
-    env: "# comment\nTOKEN=a=b\n",
-    size: "",
-  });
+  const saved = await reopened.find("web-app");
+  assert.deepEqual(saved.repositories, ["acme/web", "acme/api"]);
+  assert.equal(saved.setup, "pnpm install\npnpm build");
+  assert.equal(saved.size, "");
+  assert.equal((await reopened.forRepository("git@github.com:ACME/api.git")).id, "web-app");
+  assert.equal((await reopened.forRepository("https://github.com/acme/other")).id, "default");
+  assert.equal((await reopened.forRow({ sandboxEnvironment: "web-app" })).name, "Web app");
+  assert.equal((await reopened.forRow({ repository: null })).id, "default");
+  // Editing keeps the id and the place; names stay unique.
+  await reopened.save({ previous: "web-app", name: "Web", start: "pnpm dev" });
+  assert.deepEqual((await reopened.find("web-app")).repositories, ["acme/web", "acme/api"]);
+  await assert.rejects(reopened.save({ name: "web" }), /already exists/);
+  await assert.rejects(reopened.save({ name: "x", env: "not a variable" }), /KEY=VALUE/);
+  await assert.rejects(reopened.save({ name: "x", repositories: "not a repo!" }), /GitHub/);
+  await assert.rejects(reopened.remove("default"), /cannot be removed/);
+  await reopened.reorder(["web-app", "default"]);
+  assert.deepEqual((await reopened.list()).map((e) => e.id), ["web-app", "default"]);
+  await reopened.remove("web-app");
+  assert.deepEqual((await reopened.list()).map((e) => e.id), ["default"]);
   assert.equal((await stat(join(directory, "environments.json"))).mode & 0o777, 0o600);
-  assert.ok((await readFile(join(directory, "environments.json"), "utf8")).includes("TOKEN=a=b"));
-  await assert.rejects(environments.set("https://github.com/o/r", { env: "not a variable" }));
+  assert.equal(await reopened.lastUsed(), null);
+  await reopened.remember("default");
+  assert.equal(await reopened.lastUsed(), "default");
+});
+
+test("environments from before names become one per repository, named as GitHub writes it", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "environments-"));
+  const { writeFile } = await import("node:fs/promises");
+  await writeFile(
+    join(directory, "environments.json"),
+    JSON.stringify({
+      "github.com/acme/webapp": { setup: "make", start: "", env: "A=1", size: "high" },
+    }),
+  );
+  const environments = await createEnvironments(directory, {
+    canonical: async (name) => (name === "acme/webapp" ? "Acme/WebApp" : name),
+  });
+  const [first, second] = await environments.list();
+  assert.equal(first.id, "default");
+  assert.deepEqual(
+    [second.id, second.name, second.repositories, second.setup, second.env, second.size],
+    ["webapp", "WebApp", ["Acme/WebApp"], "make", "A=1", "high"],
+  );
+  assert.ok((await readFile(join(directory, "environments.json"), "utf8")).includes('"version":2'));
 });
 
 test("auto launch declines when switched off and refuses to fall back silently when on", async () => {
