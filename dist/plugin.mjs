@@ -15751,7 +15751,7 @@ const defaultSizes = Object.freeze([
 function sizeEntry(input) {
 	const id = String(input.id ?? "").trim().toLowerCase();
 	const cpus = Number(input.cpus);
-	const memoryGb = Number(input.memoryGb);
+	const memoryGb = Number(input.memoryGb ?? input["memory-gb"]);
 	if (!/^[a-z][a-z0-9-]{0,30}$/.test(id)) throw new Error("A size needs a short name (letters, digits, dashes)");
 	if (!Number.isFinite(cpus) || cpus < .5 || cpus > 512) throw new Error("CPU cores must be between 0.5 and 512");
 	if (!Number.isFinite(memoryGb) || memoryGb < 1 || memoryGb > 4096) throw new Error("Memory must be between 1 and 4096 GB");
@@ -15769,7 +15769,13 @@ const sizeChoices = (sizes) => ({
 	choices: sizes.map((size) => ({
 		label: sizeName(size),
 		description: sizeSpecs(size),
-		value: size.id
+		value: size.id,
+		edit: {
+			id: size.id,
+			cpus: size.cpus,
+			"memory-gb": size.memoryGb
+		},
+		removable: true
 	})),
 	create: {
 		label: "New size",
@@ -15793,7 +15799,9 @@ const sizeChoices = (sizes) => ({
 				value: 32
 			}
 		],
-		input: {}
+		input: {},
+		remove: "size-delete",
+		reorder: "size-order"
 	}
 });
 // src/attachments.mjs
@@ -16365,9 +16373,40 @@ async function createController({ directory, secrets, source, changed = () => {}
 			if (input.token) await secrets.set(`provider-${id}`, input.token);
 			await save();
 		}),
+		/**
+		* Adds a size, or changes one in place. With `previous` naming another size, that size is
+		* renamed: sandboxes and the default follow it. Resolves with the rename, if any.
+		*/
 		saveSize: (input) => serial(async () => {
 			const size = sizeEntry(input);
-			state.sizes = state.sizes.filter((existing) => existing.id !== size.id).concat(size);
+			const previous = typeof input.previous === "string" ? input.previous : size.id;
+			const at = state.sizes.findIndex((existing) => existing.id === previous);
+			if (previous !== size.id && state.sizes.some((existing) => existing.id === size.id)) throw new Error(`A size named ${size.id} already exists`);
+			if (at === -1) {
+				const same = state.sizes.findIndex((existing) => existing.id === size.id);
+				if (same === -1) state.sizes = [...state.sizes, size];
+				else state.sizes = state.sizes.map((existing, i) => i === same ? size : existing);
+				await save();
+				return null;
+			}
+			state.sizes = state.sizes.map((existing, i) => i === at ? size : existing);
+			if (previous === size.id) {
+				await save();
+				return null;
+			}
+			if (state.defaultSize === previous) state.defaultSize = size.id;
+			for (const row of state.rows) if (row.size === previous) row.size = size.id;
+			await save();
+			return {
+				from: previous,
+				to: size.id
+			};
+		}),
+		/** Puts the sizes in the given order; `order` names every size once. */
+		reorderSizes: (order) => serial(async () => {
+			const ids = state.sizes.map((size) => size.id);
+			if (!Array.isArray(order) || order.length !== ids.length || new Set(order).size !== ids.length || !order.every((id) => ids.includes(id))) throw new Error("The sizes changed meanwhile; reopen the list and try again");
+			state.sizes = order.map((id) => state.sizes.find((size) => size.id === id));
 			await save();
 		}),
 		removeSize: (id) => serial(async () => {
@@ -16730,6 +16769,16 @@ async function createEnvironments(directory) {
 				...await load(),
 				[repositoryKey(remote)]: value
 			});
+		},
+		/** A renamed size keeps the projects that picked it. */
+		async renameSize(from, to) {
+			const all = await load();
+			let changed = false;
+			for (const value of Object.values(all)) if (value?.size === from) {
+				value.size = to;
+				changed = true;
+			}
+			if (changed) await atomic(file, all);
 		}
 	};
 }
@@ -16896,16 +16945,28 @@ function settings(controller) {
 					"Memory",
 					"Default"
 				],
-				rows: state.sizes.map((size) => ({
-					id: size.id,
-					cells: [
-						size.id,
-						String(size.cpus),
-						`${size.memoryGb} GB`,
-						size.id === state.defaultSize ? "Default" : ""
-					],
-					actions: size.id === state.defaultSize ? [] : [action("default", "Make default", "size-default", { id: size.id }), action("delete", "Delete", "size-delete", { id: size.id })]
-				}))
+				rows: state.sizes.map((size, index, sizes) => {
+					const ids = sizes.map((entry) => entry.id);
+					const moved = (to) => {
+						const order = ids.filter((id) => id !== size.id);
+						order.splice(to, 0, size.id);
+						return order;
+					};
+					return {
+						id: size.id,
+						cells: [
+							size.id,
+							String(size.cpus),
+							`${size.memoryGb} GB`,
+							size.id === state.defaultSize ? "Default" : ""
+						],
+						actions: [
+							...index > 0 ? [action("up", "Move up", "size-order", { order: moved(index - 1) })] : [],
+							...index < sizes.length - 1 ? [action("down", "Move down", "size-order", { order: moved(index + 1) })] : [],
+							...size.id === state.defaultSize ? [] : [action("default", "Make default", "size-default", { id: size.id }), action("delete", "Delete", "size-delete", { id: size.id })]
+						]
+					};
+				})
 			},
 			form("size", "Save size", "size-save", [
 				field("id", "Name (a new name adds a size, an existing one changes it)"),
@@ -17286,8 +17347,13 @@ var plugin_default = {
 						text: `Sandbox size changed to ${sizeName(size)} (${sizeSpecs(size)})`
 					};
 				})),
-				descriptor("size-save", "Save a sandbox size", (input) => controller.saveSize(input)),
-				descriptor("size-delete", "Delete a sandbox size", (input) => controller.removeSize(input.id)),
+				descriptor("size-save", "Save a sandbox size", async (input) => {
+					const renamed = await controller.saveSize(input);
+					if (renamed) await environments.renameSize(renamed.from, renamed.to);
+					return null;
+				}),
+				descriptor("size-delete", "Delete a sandbox size", (input) => controller.removeSize(input.value ?? input.id)),
+				descriptor("size-order", "Reorder the sandbox sizes", (input) => controller.reorderSizes(input.order)),
 				descriptor("size-default", "Set the default sandbox size", (input) => controller.setDefaultSize(input.id)),
 				descriptor("idle", "Set how long this sandbox may sit idle", (input) => mutate(async () => {
 					await controller.action(input.id, "idle", input);

@@ -45,5 +45,16 @@ export async function createEnvironments(directory) {
       }
       await atomic(file, { ...(await load()), [repositoryKey(remote)]: value });
     },
+    /** A renamed size keeps the projects that picked it. */
+    async renameSize(from, to) {
+      const all = await load();
+      let changed = false;
+      for (const value of Object.values(all))
+        if (value?.size === from) {
+          value.size = to;
+          changed = true;
+        }
+      if (changed) await atomic(file, all);
+    },
   };
 }

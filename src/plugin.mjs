@@ -211,22 +211,37 @@ function settings(controller) {
         id: "sizes",
         kind: "table",
         columns: ["Size", "CPU cores", "Memory", "Default"],
-        rows: state.sizes.map((size) => ({
-          id: size.id,
-          cells: [
-            size.id,
-            String(size.cpus),
-            `${size.memoryGb} GB`,
-            size.id === state.defaultSize ? "Default" : "",
-          ],
-          actions:
-            size.id === state.defaultSize
-              ? []
-              : [
-                  action("default", "Make default", "size-default", { id: size.id }),
-                  action("delete", "Delete", "size-delete", { id: size.id }),
-                ],
-        })),
+        rows: state.sizes.map((size, index, sizes) => {
+          const ids = sizes.map((entry) => entry.id);
+          const moved = (to) => {
+            const order = ids.filter((id) => id !== size.id);
+            order.splice(to, 0, size.id);
+            return order;
+          };
+          return {
+            id: size.id,
+            cells: [
+              size.id,
+              String(size.cpus),
+              `${size.memoryGb} GB`,
+              size.id === state.defaultSize ? "Default" : "",
+            ],
+            actions: [
+              ...(index > 0
+                ? [action("up", "Move up", "size-order", { order: moved(index - 1) })]
+                : []),
+              ...(index < sizes.length - 1
+                ? [action("down", "Move down", "size-order", { order: moved(index + 1) })]
+                : []),
+              ...(size.id === state.defaultSize
+                ? []
+                : [
+                    action("default", "Make default", "size-default", { id: size.id }),
+                    action("delete", "Delete", "size-delete", { id: size.id }),
+                  ]),
+            ],
+          };
+        }),
       },
       form("size", "Save size", "size-save", [
         field("id", "Name (a new name adds a size, an existing one changes it)"),
@@ -692,9 +707,16 @@ export default {
               };
             }),
           ),
-          descriptor("size-save", "Save a sandbox size", (input) => controller.saveSize(input)),
+          descriptor("size-save", "Save a sandbox size", async (input) => {
+            const renamed = await controller.saveSize(input);
+            if (renamed) await environments.renameSize(renamed.from, renamed.to);
+            return null;
+          }),
           descriptor("size-delete", "Delete a sandbox size", (input) =>
-            controller.removeSize(input.id),
+            controller.removeSize(input.value ?? input.id),
+          ),
+          descriptor("size-order", "Reorder the sandbox sizes", (input) =>
+            controller.reorderSizes(input.order),
           ),
           descriptor("size-default", "Set the default sandbox size", (input) =>
             controller.setDefaultSize(input.id),

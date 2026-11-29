@@ -9,7 +9,8 @@ export function sizeEntry(input) {
     .trim()
     .toLowerCase();
   const cpus = Number(input.cpus);
-  const memoryGb = Number(input.memoryGb);
+  // The picker's form names the field `memory-gb`, the settings page `memoryGb`.
+  const memoryGb = Number(input.memoryGb ?? input["memory-gb"]);
   if (!/^[a-z][a-z0-9-]{0,30}$/.test(id))
     throw new Error("A size needs a short name (letters, digits, dashes)");
   if (!Number.isFinite(cpus) || cpus < 0.5 || cpus > 512)
@@ -27,6 +28,9 @@ export const sizeChoices = (sizes) => ({
     label: sizeName(size),
     description: sizeSpecs(size),
     value: size.id,
+    edit: { id: size.id, cpus: size.cpus, "memory-gb": size.memoryGb },
+    // The controller refuses the default and sizes in use, and says why.
+    removable: true,
   })),
   create: {
     label: "New size",
@@ -37,5 +41,7 @@ export const sizeChoices = (sizes) => ({
       { name: "memory-gb", label: "Memory (GB)", kind: "number", value: 32 },
     ],
     input: {},
+    remove: "size-delete",
+    reorder: "size-order",
   },
 });

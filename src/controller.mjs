@@ -548,10 +548,46 @@ export async function createController({
         if (input.token) await secrets.set(`provider-${id}`, input.token);
         await save();
       }),
+    /**
+     * Adds a size, or changes one in place. With `previous` naming another size, that size is
+     * renamed: sandboxes and the default follow it. Resolves with the rename, if any.
+     */
     saveSize: (input) =>
       serial(async () => {
         const size = sizeEntry(input);
-        state.sizes = state.sizes.filter((existing) => existing.id !== size.id).concat(size);
+        const previous = typeof input.previous === "string" ? input.previous : size.id;
+        const at = state.sizes.findIndex((existing) => existing.id === previous);
+        if (previous !== size.id && state.sizes.some((existing) => existing.id === size.id))
+          throw new Error(`A size named ${size.id} already exists`);
+        if (at === -1) {
+          const same = state.sizes.findIndex((existing) => existing.id === size.id);
+          if (same === -1) state.sizes = [...state.sizes, size];
+          else state.sizes = state.sizes.map((existing, i) => (i === same ? size : existing));
+          await save();
+          return null;
+        }
+        state.sizes = state.sizes.map((existing, i) => (i === at ? size : existing));
+        if (previous === size.id) {
+          await save();
+          return null;
+        }
+        if (state.defaultSize === previous) state.defaultSize = size.id;
+        for (const row of state.rows) if (row.size === previous) row.size = size.id;
+        await save();
+        return { from: previous, to: size.id };
+      }),
+    /** Puts the sizes in the given order; `order` names every size once. */
+    reorderSizes: (order) =>
+      serial(async () => {
+        const ids = state.sizes.map((size) => size.id);
+        if (
+          !Array.isArray(order) ||
+          order.length !== ids.length ||
+          new Set(order).size !== ids.length ||
+          !order.every((id) => ids.includes(id))
+        )
+          throw new Error("The sizes changed meanwhile; reopen the list and try again");
+        state.sizes = order.map((id) => state.sizes.find((size) => size.id === id));
         await save();
       }),
     removeSize: (id) =>
