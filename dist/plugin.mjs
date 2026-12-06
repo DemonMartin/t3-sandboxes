@@ -17953,7 +17953,7 @@ var plugin_default = {
 						text: `Idle stop set to ${span(row.idleMinutes)}`
 					};
 				})),
-				descriptor("state", "Stop or resume sandbox", (input) => mutate(() => controller.action(input.id, input.state))),
+				descriptor("state", "Stop or resume sandbox", (input) => mutate(() => controller.action(input.id, input.state, input))),
 				descriptor("awake", "Keep sandbox awake or clear", (input) => mutate(() => controller.action(input.id, "keep-awake", input)), { agent: true }),
 				descriptor("pin", "Pin or unpin sandbox", (input) => mutate(() => controller.action(input.id, "pin", input))),
 				descriptor("delete", "Permanently delete sandbox", (input) => mutate(() => controller.action(input.id, "deleted", input))),

@@ -798,7 +798,7 @@ export default {
             }),
           ),
           descriptor("state", "Stop or resume sandbox", (input) =>
-            mutate(() => controller.action(input.id, input.state)),
+            mutate(() => controller.action(input.id, input.state, input)),
           ),
           descriptor(
             "awake",
