@@ -746,6 +746,12 @@ export default {
           descriptor("policy", "Configure sandbox policy", (input) => controller.setPolicy(input)),
           descriptor("create", "Create sandbox", (input) => mutate(() => controller.create(input))),
           descriptor(
+            "touch",
+            "Count a client viewing a sandbox thread as activity",
+            async (input) => controller.touch(String(input.environmentId ?? "")),
+            { permission: "orchestration:read" },
+          ),
+          descriptor(
             "transcript",
             "Read the saved copy of a sandbox thread",
             async (input) => controller.transcript(String(input.threadId ?? "")),

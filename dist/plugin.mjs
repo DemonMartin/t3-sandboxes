@@ -16377,6 +16377,16 @@ async function createController({ directory, secrets, source, changed = () => {}
 	}
 	return {
 		snapshot: () => structuredClone(state),
+		/** A client is looking at one of the sandbox's threads: that counts as activity, so the
+		* sandbox does not stop under someone reading it. Clients call this at most every few
+		* minutes; it never starts a stopped sandbox. */
+		touch: (environmentId) => serial(async () => {
+			const row = state.rows.find((r) => r.environmentId === environmentId && r.state === "running");
+			if (!row) return false;
+			row.lastActivity = Math.max(row.lastActivity ?? 0, now());
+			await save();
+			return true;
+		}),
 		/** The controller's copy of a sandbox thread (see refreshTranscripts), or null. */
 		transcript: async (threadId) => {
 			for (const row of state.rows) {
@@ -17908,6 +17918,7 @@ var plugin_default = {
 				descriptor("adopt", "Adopt orphaned sandbox", (input) => controller.adopt(input)),
 				descriptor("policy", "Configure sandbox policy", (input) => controller.setPolicy(input)),
 				descriptor("create", "Create sandbox", (input) => mutate(() => controller.create(input))),
+				descriptor("touch", "Count a client viewing a sandbox thread as activity", async (input) => controller.touch(String(input.environmentId ?? "")), { permission: "orchestration:read" }),
 				descriptor("transcript", "Read the saved copy of a sandbox thread", async (input) => controller.transcript(String(input.threadId ?? "")), { permission: "orchestration:read" }),
 				descriptor("list", "List sandbox states", async () => controller.snapshot().rows.map(({ id, state, title, profile }) => ({
 					id,

@@ -551,6 +551,17 @@ export async function createController({
   }
   const api = {
     snapshot: () => structuredClone(state),
+    /** A client is looking at one of the sandbox's threads: that counts as activity, so the
+     * sandbox does not stop under someone reading it. Clients call this at most every few
+     * minutes; it never starts a stopped sandbox. */
+    touch: (environmentId) =>
+      serial(async () => {
+        const row = state.rows.find((r) => r.environmentId === environmentId && r.state === "running");
+        if (!row) return false;
+        row.lastActivity = Math.max(row.lastActivity ?? 0, now());
+        await save();
+        return true;
+      }),
     /** The controller's copy of a sandbox thread (see refreshTranscripts), or null. */
     transcript: async (threadId) => {
       for (const row of state.rows) {
