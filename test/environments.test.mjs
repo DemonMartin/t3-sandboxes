@@ -95,14 +95,15 @@ test("auto launch declines when switched off and refuses to fall back silently w
   assert.throws(() => policy({ autoSandbox: 1 }));
 });
 
-test("a settled sandbox stops, after a short grace when it was only just started", async () => {
+test("a settled sandbox stops after the same idle window as any other", async () => {
   const { decide } = await import("../src/policy.mjs");
-  const p = policy({ idleMinutes: 10 });
+  const p = policy({ idleMinutes: 60 });
   const minute = 60000;
   const row = { desired: "running", startedAt: 100 * minute, lastActivity: 100 * minute };
   const settled = { closed: true, active: false, waiting: false, threads: [{ threadId: "t" }] };
-  assert.equal(decide(row, settled, 101 * minute, p), "running");
-  assert.equal(decide(row, settled, 102 * minute, p), "stopped");
+  assert.equal(decide(row, settled, 102 * minute, p), "running");
+  assert.equal(decide(row, settled, 159 * minute, p), "running");
+  assert.equal(decide(row, settled, 160 * minute, p), "stopped");
   // deleting the last thread is not a pause to look around
   assert.equal(decide(row, { ...settled, threads: [] }, 100 * minute, p), "stopped");
 });

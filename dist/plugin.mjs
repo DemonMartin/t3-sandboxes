@@ -15461,16 +15461,18 @@ var Guest = class {
 			permission: "orchestration:read"
 		});
 	}
-	async transcript(threadId) {
+	/** A thread's items in order, from the start or after `afterPosition` (for an update). The
+	* guest reads newest first unless asked from a position, so the walk starts at -1. */
+	async transcript(threadId, { afterPosition: from = -1 } = {}) {
 		const items = [];
-		let afterPosition;
+		let afterPosition = from;
 		do {
 			const page = await this.call("t3_thread_read", {
 				threadId,
 				view: "activity",
 				limit: 50,
 				maxCharsPerItem: 5e4,
-				...afterPosition === void 0 ? {} : { afterPosition }
+				afterPosition
 			});
 			for (const item of page.items) {
 				let full = item;
@@ -15499,7 +15501,7 @@ var Guest = class {
 };
 // src/policy.mjs
 const defaults = Object.freeze({
-	idleMinutes: 15,
+	idleMinutes: 60,
 	waitingMinutes: 60,
 	unattendedMinutes: 120,
 	continuousMinutes: 720,
@@ -15527,7 +15529,6 @@ function policy(input = {}) {
 	]) if (result[key] < 1) throw new Error(`Invalid policy: ${key}`);
 	return result;
 }
-const SETTLED_GRACE_MS = 12e4;
 /** Idle windows offered per sandbox, in minutes. */
 const idleChoices = Object.freeze([
 	10,
@@ -15554,33 +15555,33 @@ function outlook(row, now, p) {
 		reason: "awake",
 		at: row.keepAwakeUntil
 	};
-	if (activity.closed) return {
-		reason: "settled",
-		at: row.startedAt + SETTLED_GRACE_MS
-	};
-	if (activity.active) return null;
+	if (activity.active && !activity.closed) return null;
 	if (activity.waiting) return {
 		reason: "waiting",
 		at: (row.waitingSince ?? now) + p.waitingMinutes * 6e4
 	};
 	return {
-		reason: "idle",
-		at: Math.max(row.lastActivity, activity.lastActivity ?? 0) + p.idleMinutes * 6e4
+		reason: activity.closed ? "settled" : "idle",
+		at: idleSince(row, activity) + p.idleMinutes * 6e4
 	};
+}
+/** When the sandbox last saw any use: work in it, a client looking at it, or its start. */
+function idleSince(row, activity) {
+	return Math.max(row.lastActivity ?? 0, activity?.lastActivity ?? 0, row.startedAt ?? 0);
 }
 function decide(row, activity, now, p) {
 	if (row.desired !== "running") return row.desired;
 	if (now >= row.startedAt + p.continuousMinutes * 6e4) return "stopped";
 	if (row.keepAwakeUntil > now) return "running";
 	if (!activity) return "unknown";
-	if (activity.closed) return !activity.threads?.length || now >= row.startedAt + SETTLED_GRACE_MS ? "stopped" : "running";
-	if (activity.active) return "running";
-	if (activity.waiting) return now >= (row.waitingSince ?? now) + p.waitingMinutes * 6e4 ? "stopped" : "running";
-	return now >= Math.max(row.lastActivity, activity.lastActivity ?? 0) + p.idleMinutes * 6e4 ? "stopped" : "running";
+	if (activity.closed && !activity.threads?.length) return "stopped";
+	if (activity.active && !activity.closed) return "running";
+	if (activity.waiting && !activity.closed) return now >= (row.waitingSince ?? now) + p.waitingMinutes * 6e4 ? "stopped" : "running";
+	return now >= idleSince(row, activity) + p.idleMinutes * 6e4 ? "stopped" : "running";
 }
 function deadline(row, activity, now, p) {
 	const hard = row.startedAt + p.continuousMinutes * 6e4;
-	const next = row.keepAwakeUntil > now ? row.keepAwakeUntil : activity?.active ? now + p.unattendedMinutes * 6e4 : activity?.waiting ? (row.waitingSince ?? now) + p.waitingMinutes * 6e4 : row.lastActivity + p.idleMinutes * 6e4;
+	const next = row.keepAwakeUntil > now ? row.keepAwakeUntil : activity?.active ? now + p.unattendedMinutes * 6e4 : activity?.waiting ? (row.waitingSince ?? now) + p.waitingMinutes * 6e4 : idleSince(row, activity) + p.idleMinutes * 6e4;
 	return Math.min(hard, next);
 }
 function tone(state) {
@@ -15695,10 +15696,10 @@ function usage(rows, profiles, now) {
 }
 // src/safety.mjs
 function workspaceSafetyScript(directory) {
-	return `(${inspect.toString()})(${JSON.stringify(directory)}, require("node:child_process").execFileSync)`;
+	return `(${inspect.toString()})(${JSON.stringify(directory)}, require("node:child_process").execFileSync, require("node:fs").existsSync)`;
 }
-function inspect(directory, run) {
-	const git = (path, args) => run("git", [
+function inspect(directory, run, exists) {
+	const git = (path, args, options = {}) => run("git", [
 		"-C",
 		path,
 		...args
@@ -15708,13 +15709,22 @@ function inspect(directory, run) {
 			"ignore",
 			"pipe",
 			"ignore"
-		]
+		],
+		...options
 	}).trim();
-	git(directory, [
-		"fetch",
-		"--all",
-		"--prune"
-	]);
+	if (!exists(directory)) return process.stdout.write("safe");
+	try {
+		git(directory, ["rev-parse", "--git-dir"]);
+	} catch {
+		return process.stdout.write("unsafe");
+	}
+	try {
+		git(directory, [
+			"fetch",
+			"--all",
+			"--prune"
+		], { timeout: 2e4 });
+	} catch {}
 	const paths = git(directory, [
 		"worktree",
 		"list",
@@ -15922,12 +15932,30 @@ async function createController({ directory, secrets, source, changed = () => {}
 		tail = result.catch(() => {});
 		return result;
 	};
+	let noticed = "";
+	let noticeTimer = null;
+	const notice = () => {
+		if (noticeTimer) return;
+		noticeTimer = setTimeout(() => {
+			noticeTimer = null;
+			const current = JSON.stringify(state);
+			if (current === noticed) return;
+			noticed = current;
+			changed();
+		}, 1e3);
+		noticeTimer.unref?.();
+	};
 	const save = async () => {
 		const snapshot = structuredClone(state);
-		saveTail = saveTail.then(() => atomic(file, snapshot));
+		const text = JSON.stringify(snapshot);
+		if (text !== lastWritten) {
+			lastWritten = text;
+			saveTail = saveTail.then(() => atomic(file, snapshot));
+		}
 		await saveTail;
-		changed();
+		notice();
 	};
+	let lastWritten = "";
 	const profile = (id) => {
 		const p = state.profiles.find((x) => x.id === id);
 		if (!p) throw new Error("Missing profile");
@@ -15992,6 +16020,24 @@ async function createController({ directory, secrets, source, changed = () => {}
 		row.deadline = null;
 	}
 	const getGuest = async (row) => guest(row.url, await secrets.get(`guest-${row.id}`));
+	const transcriptFile = (row, threadId) => join(directory, "transcripts", row.id, `${threadFileKey(threadId)}.json`);
+	async function refreshTranscripts(row, g, { full = false, threads } = {}) {
+		for (const thread of threads ?? await g.threads()) {
+			const file = transcriptFile(row, thread.threadId);
+			let keep = [];
+			if (!full) try {
+				const cached = JSON.parse(await readFile(file, "utf8"));
+				const open = cached.items.findIndex((item) => item.status && item.status !== "completed");
+				keep = open === -1 ? cached.items : cached.items.slice(0, open);
+			} catch {}
+			const fresh = await g.transcript(thread.threadId, { afterPosition: keep.length ? keep.at(-1).position : -1 });
+			await atomic(file, {
+				threadId: thread.threadId,
+				items: [...keep, ...fresh.items],
+				cachedAt: now()
+			});
+		}
+	}
 	async function retain(row) {
 		const g = await getGuest(row);
 		let paused = false;
@@ -16007,10 +16053,10 @@ async function createController({ directory, secrets, source, changed = () => {}
 			row.workSafe = false;
 		}
 		const threads = await g.threads();
-		for (const thread of threads) {
-			const transcript = await g.transcript(thread.threadId);
-			await atomic(join(directory, "transcripts", row.id, `${threadFileKey(thread.threadId)}.json`), transcript);
-		}
+		await refreshTranscripts(row, g, {
+			full: true,
+			threads
+		});
 		try {
 			row.rehomed = await preserve(row, threads);
 		} catch {
@@ -16256,9 +16302,18 @@ async function createController({ directory, secrets, source, changed = () => {}
 					else row.waitingSince = null;
 					row.activity = activity;
 					row.lastThreadDeleted = activity.threads?.length === 0;
+					if (now() - (row.transcriptAt ?? 0) >= 6e4) {
+						const full = now() - (row.transcriptFullAt ?? 0) >= 6e5;
+						row.transcriptAt = now();
+						if (full) row.transcriptFullAt = now();
+						try {
+							await refreshTranscripts(row, await getGuest(row), { full });
+						} catch {}
+					}
 				}
 				if (decide(row, activity, now(), effective(state.policy, row)) === "stopped") {
 					row.desired = "stopped";
+					row.stopReason = "policy";
 					await save();
 					await stop(row, d);
 					return;
@@ -16322,6 +16377,21 @@ async function createController({ directory, secrets, source, changed = () => {}
 	}
 	return {
 		snapshot: () => structuredClone(state),
+		/** The controller's copy of a sandbox thread (see refreshTranscripts), or null. */
+		transcript: async (threadId) => {
+			for (const row of state.rows) {
+				if (row.state === "deleted") continue;
+				try {
+					return {
+						...JSON.parse(await readFile(transcriptFile(row, threadId), "utf8")),
+						sandboxId: row.id,
+						environmentId: row.environmentId ?? null,
+						sandboxState: row.state
+					};
+				} catch {}
+			}
+			return null;
+		},
 		usage: () => usage(state.rows, state.profiles, now()),
 		configure: (input) => serial(async () => {
 			const id = String(input.id ?? "");
@@ -16554,6 +16624,15 @@ async function createController({ directory, secrets, source, changed = () => {}
 			].includes(action)) {
 				if (action === "deleted" && input.confirm !== true) throw new Error("Confirm permanent loss of workspace and thread data");
 				if (action === "running" && row.state === "deleted") throw new Error("Deleted sandboxes cannot be resumed.");
+				if (action === "running") row.resumeLog = [...row.resumeLog ?? [], {
+					at: now(),
+					reason: String(input.reason ?? "unspecified").slice(0, 40),
+					state: row.state
+				}].slice(-20);
+				if (action === "running" && row.state === "stopped" && row.stopReason === "policy" && now() - (row.stoppedAt ?? 0) < 6e4 && !["send", "explicit"].includes(input.reason)) {
+					await save();
+					return;
+				}
 				if (action === "running" && !(row.desired === "running" && row.state !== "stopped")) {
 					if (state.rows.filter((r) => r.id !== row.id && r.desired === "running" && r.state !== "deleted").length >= state.policy.maxRunning) throw new Error("Running sandbox limit reached");
 					const p = profile(row.profile);
@@ -16564,6 +16643,7 @@ async function createController({ directory, secrets, source, changed = () => {}
 					row.resumeRequested = true;
 				}
 				if (action !== "running") {
+					row.stopReason = "user";
 					row.resumeRequested = false;
 					if (!row.startRequestedAt) delete row.nextPrice;
 				}
@@ -16632,6 +16712,7 @@ async function createController({ directory, secrets, source, changed = () => {}
 			await tail;
 			await Promise.all(workers.values());
 			await saveTail;
+			if (noticeTimer) clearTimeout(noticeTimer);
 			closed = true;
 		}
 	};
@@ -17827,6 +17908,7 @@ var plugin_default = {
 				descriptor("adopt", "Adopt orphaned sandbox", (input) => controller.adopt(input)),
 				descriptor("policy", "Configure sandbox policy", (input) => controller.setPolicy(input)),
 				descriptor("create", "Create sandbox", (input) => mutate(() => controller.create(input))),
+				descriptor("transcript", "Read the saved copy of a sandbox thread", async (input) => controller.transcript(String(input.threadId ?? "")), { permission: "orchestration:read" }),
 				descriptor("list", "List sandbox states", async () => controller.snapshot().rows.map(({ id, state, title, profile }) => ({
 					id,
 					state,
@@ -17960,7 +18042,7 @@ var plugin_default = {
 					permission: "environment:maintain",
 					read: () => succeed$1({
 						title: "Managed sandbox environments",
-						blocks: controller.snapshot().rows.filter((row) => row.environmentId && row.url).slice(-100).map((row) => ({
+						blocks: controller.snapshot().rows.filter((row) => row.environmentId && row.url && row.state !== "deleted").slice(-100).map((row) => ({
 							id: row.id.replace(/^[0-9]/, "s$&"),
 							kind: "environment",
 							environmentId: row.environmentId,
@@ -17985,7 +18067,7 @@ var plugin_default = {
 					permission: "orchestration:read",
 					read: () => succeed$1({
 						title: "Managed sandboxes",
-						blocks: controller.snapshot().rows.filter((row) => row.environmentId).slice(-100).map((row) => sandboxStatus(row, controller.snapshot(), Date.now()))
+						blocks: controller.snapshot().rows.filter((row) => row.environmentId && row.state !== "deleted").slice(-100).map((row) => sandboxStatus(row, controller.snapshot(), Date.now()))
 					})
 				},
 				{

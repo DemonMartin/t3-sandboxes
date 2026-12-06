@@ -173,13 +173,19 @@ test("idle stop exports transcript, resume keeps identity, explicit deletion req
   const id = await f.create();
   await f.tick();
   f.setActivity({ active: false, waiting: false, lastActivity: 0 });
-  f.advance(16 * 60000);
+  f.advance(61 * 60000);
   await f.tick();
   assert.equal(f.row().state, "stopped");
   assert.equal(f.counts().stops, 1);
   assert.ok(f.row().retainedAt);
   await assert.rejects(f.c.action(id, "deleted"));
-  await f.c.action(id, "running");
+  // Opening a thread right after the policy stopped its sandbox does not start it again...
+  await f.c.action(id, "running", { reason: "open" });
+  await f.tick();
+  assert.equal(f.row().state, "stopped");
+  assert.deepEqual(f.row().resumeLog.map((entry) => entry.reason), ["open"]);
+  // ...but sending a message (or an explicit resume) does.
+  await f.c.action(id, "running", { reason: "send" });
   await f.tick();
   assert.equal(f.row().state, "running");
   assert.equal(f.counts().creates, 1);

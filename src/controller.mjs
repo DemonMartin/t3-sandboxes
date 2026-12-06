@@ -55,12 +55,33 @@ export async function createController({
     tail = result.catch(() => {});
     return result;
   };
+  // Clients reload every view of the plugin on a change notice, so one is sent only when the
+  // saved state really differs from the last one sent, and at most once a second.
+  let noticed = "";
+  let noticeTimer = null;
+  const notice = () => {
+    if (noticeTimer) return;
+    noticeTimer = setTimeout(() => {
+      noticeTimer = null;
+      const current = JSON.stringify(state);
+      if (current === noticed) return;
+      noticed = current;
+      changed();
+    }, 1000);
+    noticeTimer.unref?.();
+  };
   const save = async () => {
     const snapshot = structuredClone(state);
-    saveTail = saveTail.then(() => atomic(file, snapshot));
+    const text = JSON.stringify(snapshot);
+    // An unchanged state is not written again (the ledger is rewritten whole each time).
+    if (text !== lastWritten) {
+      lastWritten = text;
+      saveTail = saveTail.then(() => atomic(file, snapshot));
+    }
     await saveTail;
-    changed();
+    notice();
   };
+  let lastWritten = "";
   const profile = (id) => {
     const p = state.profiles.find((x) => x.id === id);
     if (!p) throw new Error("Missing profile");
@@ -136,6 +157,33 @@ export async function createController({
     row.deadline = null;
   }
   const getGuest = async (row) => guest(row.url, await secrets.get(`guest-${row.id}`));
+  const transcriptFile = (row, threadId) =>
+    join(directory, "transcripts", row.id, `${threadFileKey(threadId)}.json`);
+  // The controller keeps a copy of every sandbox thread, so any device can show a thread at once
+  // while its sandbox is stopped or still starting. While a sandbox runs the copy is updated with
+  // only the items after the last completed one; `full` reads every thread from the start (on
+  // stop, and every 10 minutes, which also catches a rewind or a cut that removed items).
+  async function refreshTranscripts(row, g, { full = false, threads } = {}) {
+    for (const thread of threads ?? (await g.threads())) {
+      const file = transcriptFile(row, thread.threadId);
+      let keep = [];
+      if (!full) {
+        try {
+          const cached = JSON.parse(await readFile(file, "utf8"));
+          const open = cached.items.findIndex((item) => item.status && item.status !== "completed");
+          keep = open === -1 ? cached.items : cached.items.slice(0, open);
+        } catch {}
+      }
+      const fresh = await g.transcript(thread.threadId, {
+        afterPosition: keep.length ? keep.at(-1).position : -1,
+      });
+      await atomic(file, {
+        threadId: thread.threadId,
+        items: [...keep, ...fresh.items],
+        cachedAt: now(),
+      });
+    }
+  }
   async function retain(row) {
     const g = await getGuest(row);
     let paused = false;
@@ -151,13 +199,7 @@ export async function createController({
       row.workSafe = false;
     }
     const threads = await g.threads();
-    for (const thread of threads) {
-      const transcript = await g.transcript(thread.threadId);
-      await atomic(
-        join(directory, "transcripts", row.id, `${threadFileKey(thread.threadId)}.json`),
-        transcript,
-      );
-    }
+    await refreshTranscripts(row, g, { full: true, threads });
     try {
       row.rehomed = await preserve(row, threads);
     } catch {
@@ -427,10 +469,19 @@ export async function createController({
           else row.waitingSince = null;
           row.activity = activity;
           row.lastThreadDeleted = activity.threads?.length === 0;
+          if (now() - (row.transcriptAt ?? 0) >= 60000) {
+            const full = now() - (row.transcriptFullAt ?? 0) >= 600000;
+            row.transcriptAt = now();
+            if (full) row.transcriptFullAt = now();
+            try {
+              await refreshTranscripts(row, await getGuest(row), { full });
+            } catch {}
+          }
         }
         const action = decide(row, activity, now(), effective(state.policy, row));
         if (action === "stopped") {
           row.desired = "stopped";
+          row.stopReason = "policy";
           await save();
           await stop(row, d);
           return;
@@ -500,6 +551,22 @@ export async function createController({
   }
   const api = {
     snapshot: () => structuredClone(state),
+    /** The controller's copy of a sandbox thread (see refreshTranscripts), or null. */
+    transcript: async (threadId) => {
+      for (const row of state.rows) {
+        if (row.state === "deleted") continue;
+        try {
+          const cached = JSON.parse(await readFile(transcriptFile(row, threadId), "utf8"));
+          return {
+            ...cached,
+            sandboxId: row.id,
+            environmentId: row.environmentId ?? null,
+            sandboxState: row.state,
+          };
+        } catch {}
+      }
+      return null;
+    },
     usage: () => usage(state.rows, state.profiles, now()),
     configure: (input) =>
       serial(async () => {
@@ -763,6 +830,26 @@ export async function createController({
           // Resume only acts on a stopped sandbox; one already running or starting is left alone.
           if (action === "running" && row.state === "deleted")
             throw new Error("Deleted sandboxes cannot be resumed.");
+          // Every resume request is kept (newest 20) with what asked for it, so bursts of starts
+          // can be traced to their source.
+          if (action === "running")
+            row.resumeLog = [
+              ...(row.resumeLog ?? []),
+              { at: now(), reason: String(input.reason ?? "unspecified").slice(0, 40), state: row.state },
+            ].slice(-20);
+          // A sandbox the policy just stopped is not started again by a client merely opening or
+          // refreshing one of its threads; sending a message (reason "send") or an explicit
+          // resume still does. This ended stop/start loops of up to 50 starts a day.
+          if (
+            action === "running" &&
+            row.state === "stopped" &&
+            row.stopReason === "policy" &&
+            now() - (row.stoppedAt ?? 0) < 60000 &&
+            !["send", "explicit"].includes(input.reason)
+          ) {
+            await save();
+            return;
+          }
           if (action === "running" && !(row.desired === "running" && row.state !== "stopped")) {
             if (
               state.rows.filter(
@@ -787,6 +874,7 @@ export async function createController({
           // A start already sent keeps its time and price until the worker sees
           // whether it ran; only a queued resume that never started is dropped.
           if (action !== "running") {
+            row.stopReason = "user";
             row.resumeRequested = false;
             if (!row.startRequestedAt) delete row.nextPrice;
           }
@@ -879,6 +967,7 @@ export async function createController({
       await tail;
       await Promise.all(workers.values());
       await saveTail;
+      if (noticeTimer) clearTimeout(noticeTimer);
       closed = true;
     },
   };

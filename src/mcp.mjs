@@ -73,16 +73,18 @@ export class Guest {
       permission: "orchestration:read",
     });
   }
-  async transcript(threadId) {
+  /** A thread's items in order, from the start or after `afterPosition` (for an update). The
+   * guest reads newest first unless asked from a position, so the walk starts at -1. */
+  async transcript(threadId, { afterPosition: from = -1 } = {}) {
     const items = [];
-    let afterPosition;
+    let afterPosition = from;
     do {
       const page = await this.call("t3_thread_read", {
         threadId,
         view: "activity",
         limit: 50,
         maxCharsPerItem: 50000,
-        ...(afterPosition === undefined ? {} : { afterPosition }),
+        afterPosition,
       });
       for (const item of page.items) {
         let full = item;

@@ -746,6 +746,12 @@ export default {
           descriptor("policy", "Configure sandbox policy", (input) => controller.setPolicy(input)),
           descriptor("create", "Create sandbox", (input) => mutate(() => controller.create(input))),
           descriptor(
+            "transcript",
+            "Read the saved copy of a sandbox thread",
+            async (input) => controller.transcript(String(input.threadId ?? "")),
+            { permission: "orchestration:read" },
+          ),
+          descriptor(
             "list",
             "List sandbox states",
             async () =>
@@ -919,7 +925,8 @@ export default {
                 title: "Managed sandbox environments",
                 blocks: controller
                   .snapshot()
-                  .rows.filter((row) => row.environmentId && row.url)
+                  // Deleted sandboxes go first, so they cannot push live ones out of the window.
+                  .rows.filter((row) => row.environmentId && row.url && row.state !== "deleted")
                   .slice(-100)
                   .map((row) => ({
                     id: row.id.replace(/^[0-9]/, "s$&"),
@@ -960,7 +967,7 @@ export default {
                 title: "Managed sandboxes",
                 blocks: controller
                   .snapshot()
-                  .rows.filter((row) => row.environmentId)
+                  .rows.filter((row) => row.environmentId && row.state !== "deleted")
                   .slice(-100)
                   .map((row) => sandboxStatus(row, controller.snapshot(), Date.now())),
               }),

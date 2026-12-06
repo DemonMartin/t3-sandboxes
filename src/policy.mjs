@@ -1,5 +1,5 @@
 export const defaults = Object.freeze({
-  idleMinutes: 15,
+  idleMinutes: 60,
   waitingMinutes: 60,
   unattendedMinutes: 120,
   continuousMinutes: 720,
@@ -34,7 +34,6 @@ export function policy(input = {}) {
     if (result[key] < 1) throw new Error(`Invalid policy: ${key}`);
   return result;
 }
-const SETTLED_GRACE_MS = 2 * 60000;
 /** Idle windows offered per sandbox, in minutes. */
 export const idleChoices = Object.freeze([10, 30, 60, 240, 720, 1440]);
 /** The policy as it applies to one sandbox: its own idle window, and a lifetime that fits it. */
@@ -51,33 +50,29 @@ export function outlook(row, now, p) {
   const activity = row.activity;
   if (row.state !== "running" || !activity) return null;
   if (row.keepAwakeUntil > now) return { reason: "awake", at: row.keepAwakeUntil };
-  if (activity.closed) return { reason: "settled", at: row.startedAt + SETTLED_GRACE_MS };
-  if (activity.active) return null;
+  if (activity.active && !activity.closed) return null;
   if (activity.waiting)
     return { reason: "waiting", at: (row.waitingSince ?? now) + p.waitingMinutes * 60000 };
-  return {
-    reason: "idle",
-    at: Math.max(row.lastActivity, activity.lastActivity ?? 0) + p.idleMinutes * 60000,
-  };
+  return { reason: activity.closed ? "settled" : "idle", at: idleSince(row, activity) + p.idleMinutes * 60000 };
+}
+/** When the sandbox last saw any use: work in it, a client looking at it, or its start. */
+function idleSince(row, activity) {
+  return Math.max(row.lastActivity ?? 0, activity?.lastActivity ?? 0, row.startedAt ?? 0);
 }
 export function decide(row, activity, now, p) {
   if (row.desired !== "running") return row.desired;
   if (now >= row.startedAt + p.continuousMinutes * 60000) return "stopped";
   if (row.keepAwakeUntil > now) return "running";
   if (!activity) return "unknown";
-  // With every thread settled the sandbox has no work left and stops. One that was just
-  // started gets a short grace first: the user may have resumed it to look at, or continue,
-  // a settled thread, and it must not stop under them the moment it comes up.
-  if (activity.closed)
-    return !activity.threads?.length || now >= row.startedAt + SETTLED_GRACE_MS
-      ? "stopped"
-      : "running";
-  if (activity.active) return "running";
-  if (activity.waiting)
+  // Settled threads get the same idle window as any other: a sandbox the user resumed to look
+  // at or continue a settled thread must not stop under them (it used to stop after 2 minutes,
+  // so opening such a thread again started it again, over and over).
+  // With no thread left (the last one was deleted) there is nothing to come back to.
+  if (activity.closed && !activity.threads?.length) return "stopped";
+  if (activity.active && !activity.closed) return "running";
+  if (activity.waiting && !activity.closed)
     return now >= (row.waitingSince ?? now) + p.waitingMinutes * 60000 ? "stopped" : "running";
-  return now >= Math.max(row.lastActivity, activity.lastActivity ?? 0) + p.idleMinutes * 60000
-    ? "stopped"
-    : "running";
+  return now >= idleSince(row, activity) + p.idleMinutes * 60000 ? "stopped" : "running";
 }
 export function deadline(row, activity, now, p) {
   const hard = row.startedAt + p.continuousMinutes * 60000;
@@ -88,7 +83,7 @@ export function deadline(row, activity, now, p) {
         ? now + p.unattendedMinutes * 60000
         : activity?.waiting
           ? (row.waitingSince ?? now) + p.waitingMinutes * 60000
-          : row.lastActivity + p.idleMinutes * 60000;
+          : idleSince(row, activity) + p.idleMinutes * 60000;
   return Math.min(hard, next);
 }
 export function tone(state) {
