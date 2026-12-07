@@ -3,7 +3,10 @@ export const defaults = Object.freeze({
   waitingMinutes: 60,
   unattendedMinutes: 120,
   continuousMinutes: 720,
-  deleteDays: 7,
+  // A sandbox unused this long leaves the sidebar for the archive, where it can be restored;
+  // one unused this long is deleted. Both count from its last use; 0 turns either off.
+  archiveDays: 3,
+  deleteDays: 14,
   deleteOnThreadDelete: true,
   maxRunning: 3,
   monthlyBudget: 0,
@@ -33,6 +36,10 @@ export function policy(input = {}) {
   ])
     if (result[key] < 1) throw new Error(`Invalid policy: ${key}`);
   return result;
+}
+/** When a stopped sandbox was last used: its stop, or later activity such as a restore. */
+export function lastUse(row) {
+  return Math.max(row.stoppedAt ?? 0, row.lastActivity ?? 0);
 }
 /** Idle windows offered per sandbox, in minutes. */
 export const idleChoices = Object.freeze([10, 30, 60, 240, 720, 1440]);

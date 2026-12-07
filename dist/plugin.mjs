@@ -15505,7 +15505,8 @@ const defaults = Object.freeze({
 	waitingMinutes: 60,
 	unattendedMinutes: 120,
 	continuousMinutes: 720,
-	deleteDays: 7,
+	archiveDays: 3,
+	deleteDays: 14,
 	deleteOnThreadDelete: true,
 	maxRunning: 3,
 	monthlyBudget: 0,
@@ -15528,6 +15529,10 @@ function policy(input = {}) {
 		"maxRunning"
 	]) if (result[key] < 1) throw new Error(`Invalid policy: ${key}`);
 	return result;
+}
+/** When a stopped sandbox was last used: its stop, or later activity such as a restore. */
+function lastUse(row) {
+	return Math.max(row.stoppedAt ?? 0, row.lastActivity ?? 0);
 }
 /** Idle windows offered per sandbox, in minutes. */
 const idleChoices = Object.freeze([
@@ -16627,13 +16632,20 @@ async function createController({ directory, secrets, source, changed = () => {}
 				}
 				row.size = size.id;
 			} else if (action === "pin") row.pinned = input.pinned === true;
-			else if ([
+			else if (action === "unarchive") {
+				delete row.archivedAt;
+				row.lastActivity = now();
+			} else if ([
 				"running",
 				"stopped",
 				"deleted"
 			].includes(action)) {
 				if (action === "deleted" && input.confirm !== true) throw new Error("Confirm permanent loss of workspace and thread data");
 				if (action === "running" && row.state === "deleted") throw new Error("Deleted sandboxes cannot be resumed.");
+				if (action === "running" && row.archivedAt) {
+					delete row.archivedAt;
+					row.lastActivity = now();
+				}
 				if (action === "running") row.resumeLog = [...row.resumeLog ?? [], {
 					at: now(),
 					reason: String(input.reason ?? "unspecified").slice(0, 40),
@@ -16696,8 +16708,14 @@ async function createController({ directory, secrets, source, changed = () => {}
 			} catch {}
 			const pending = [];
 			for (const row of state.rows) {
-				if (row.state === "stopped" && row.desired === "stopped" && !row.pinned && (state.policy.deleteOnThreadDelete && row.lastThreadDeleted || state.policy.deleteDays > 0 && now() >= row.stoppedAt + state.policy.deleteDays * 864e5)) {
-					if (row.retainedAt && (row.workSafe || row.rehomed)) {
+				const idle = row.state === "stopped" && row.desired === "stopped" && !row.pinned;
+				if (idle && !row.archivedAt && state.policy.archiveDays > 0 && now() >= lastUse(row) + state.policy.archiveDays * 864e5) {
+					row.archivedAt = now();
+					await save();
+				}
+				if (idle && (state.policy.deleteOnThreadDelete && row.lastThreadDeleted || state.policy.deleteDays > 0 && now() >= lastUse(row) + state.policy.deleteDays * 864e5)) {
+					const backedUp = state.profiles.find((p) => p.id === row.profile)?.capabilities?.backupOnRemove;
+					if (row.retainedAt && (row.workSafe || row.rehomed || backedUp)) {
 						row.desired = "deleted";
 						row.autoDeleteSafe = true;
 						await save();
@@ -16856,7 +16874,7 @@ function repositoryKey(remote) {
 	return String(remote).trim().replace(/^[a-z+]+:\/\//i, "").replace(/^[^@/]+@/, "").replace(":", "/").replace(/\.git$/i, "").replace(/\/+$/, "").toLowerCase();
 }
 /** `owner/repo` of a GitHub remote or name, as written; null for anything else. */
-function repositoryName(value) {
+function repositoryName$1(value) {
 	const match = String(value).trim().replace(/\.git$/i, "").replace(/\/+$/, "").match(/^(?:(?:https:\/\/|git@)github\.com[/:])?([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/);
 	return match && ![".", ".."].includes(match[2]) ? `${match[1]}/${match[2]}` : null;
 }
@@ -16890,7 +16908,7 @@ function repositoriesOf(input) {
 	const raw = Array.isArray(input) ? input : String(input ?? "").split(/[\n,\s]+/);
 	const names = [];
 	for (const entry of raw.map((value) => String(value).trim()).filter(Boolean)) {
-		const name = repositoryName(entry);
+		const name = repositoryName$1(entry);
 		if (!name) throw new Error(`Not a GitHub repository: ${entry.slice(0, 80)}`);
 		if (!names.some((known) => known.toLowerCase() === name.toLowerCase())) names.push(name);
 	}
@@ -16930,7 +16948,7 @@ async function createEnvironments(directory, { canonical = async (name) => name 
 		if (stored.version !== 2) {
 			const environments = [];
 			for (const [key, value] of Object.entries(stored)) {
-				const name = repositoryName(key.replace(/^github\.com\//, ""));
+				const name = repositoryName$1(key.replace(/^github\.com\//, ""));
 				if (!name) continue;
 				const repository = await canonical(name).catch(() => name);
 				environments.push({
@@ -17129,7 +17147,7 @@ async function projectRepository(projectDirectory) {
 		"get-url",
 		"origin"
 	], { timeout: 1e4 }).catch(() => "");
-	return remote ? repositoryName(remote) : null;
+	return remote ? repositoryName$1(remote) : null;
 }
 /** The repositories an environment starts a chat with; Default starts with the project's own. */
 function startingRepositories(environment, project) {
@@ -17298,7 +17316,7 @@ async function resolveLaunch({ environments, github, input }) {
 	if (names.length > 10) throw new Error("Pick at most 10 repositories");
 	const repositories = [];
 	for (const [index, wanted] of names.entries()) {
-		if (!repositoryName(wanted)) throw new Error(`Not a GitHub repository: ${wanted.slice(0, 80)}`);
+		if (!repositoryName$1(wanted)) throw new Error(`Not a GitHub repository: ${wanted.slice(0, 80)}`);
 		const repository = await github.describe(wanted).catch(() => {
 			throw new Error(`GitHub does not show ${wanted}, or this machine cannot read it`);
 		});
@@ -17404,6 +17422,56 @@ function launchSteps(row, live = null) {
 	}));
 }
 const span = (minutes) => minutes >= 120 ? `${Math.round(minutes / 60)} h` : minutes >= 60 ? "1 h" : `${minutes} min`;
+const day = 864e5;
+const date = (at) => new Date(at).toISOString().slice(0, 10);
+const repositoryName = (url) => (url ?? "").replace(/\.git$/, "").split("/").at(-1);
+/** Sandboxes unused for `archiveDays`: out of the sidebar, restorable until they are deleted. */
+function archived(state, time) {
+	const rows = state.rows.filter((row) => row.archivedAt && row.state !== "deleted").sort((a, b) => lastUse(b) - lastUse(a));
+	const { archiveDays, deleteDays } = state.policy;
+	return {
+		title: "Archived sandboxes",
+		blocks: [{
+			id: "about",
+			kind: "text",
+			text: (rows.length ? `Sandbox chats unused for ${archiveDays} days leave the sidebar and wait here.` : `No archived sandboxes. Sandbox chats unused for ${archiveDays} days move here.`) + (deleteDays > 0 ? ` After ${deleteDays} days unused they are deleted; their files are backed up first.` : "") + " Restore puts one back in the sidebar, stopped, with its saved chat readable; Resume also starts it. Pinned sandboxes are never archived."
+		}, ...rows.length ? [{
+			id: "rows",
+			kind: "table",
+			columns: [
+				"Chat",
+				"Project",
+				"Last used",
+				"Deleted"
+			],
+			rows: rows.map((row) => ({
+				id: row.id,
+				cells: [
+					row.title ?? row.name ?? "Sandbox",
+					row.projectTitle ?? repositoryName(row.repository),
+					date(lastUse(row)),
+					deleteDays > 0 ? `in ${Math.max(0, Math.ceil((lastUse(row) + deleteDays * day - time) / day))} days` : "Never"
+				],
+				actions: [
+					action("restore", "Restore", "unarchive", { id: row.id }),
+					action("resume", "Resume", "state", {
+						id: row.id,
+						state: "running",
+						reason: "explicit"
+					}),
+					{
+						...action("delete", "Delete", "state", {
+							id: row.id,
+							state: "deleted",
+							confirm: true
+						}),
+						confirm: "Delete this sandbox now? Its files are backed up first."
+					}
+				]
+			}))
+		}] : []]
+	};
+}
 /** The sandbox's row on its thread: state, when it will stop, and the controls for both. */
 function sandboxStatus(row, { policy, sizes, defaultSize }, time) {
 	const mine = effective(policy, row);
@@ -17955,6 +18023,7 @@ var plugin_default = {
 				})),
 				descriptor("state", "Stop or resume sandbox", (input) => mutate(() => controller.action(input.id, input.state, input))),
 				descriptor("awake", "Keep sandbox awake or clear", (input) => mutate(() => controller.action(input.id, "keep-awake", input)), { agent: true }),
+				descriptor("unarchive", "Restore an archived sandbox to the sidebar", (input) => mutate(() => controller.action(input.id, "unarchive", input))),
 				descriptor("pin", "Pin or unpin sandbox", (input) => mutate(() => controller.action(input.id, "pin", input))),
 				descriptor("delete", "Permanently delete sandbox", (input) => mutate(() => controller.action(input.id, "deleted", input))),
 				descriptor("pair", "Issue one-time sandbox pairing URL", async (input) => ({
@@ -18053,7 +18122,7 @@ var plugin_default = {
 					permission: "environment:maintain",
 					read: () => succeed$1({
 						title: "Managed sandbox environments",
-						blocks: controller.snapshot().rows.filter((row) => row.environmentId && row.url && row.state !== "deleted").slice(-100).map((row) => ({
+						blocks: controller.snapshot().rows.filter((row) => row.environmentId && row.url && row.state !== "deleted" && !row.archivedAt).slice(-100).map((row) => ({
 							id: row.id.replace(/^[0-9]/, "s$&"),
 							kind: "environment",
 							environmentId: row.environmentId,
@@ -18078,8 +18147,15 @@ var plugin_default = {
 					permission: "orchestration:read",
 					read: () => succeed$1({
 						title: "Managed sandboxes",
-						blocks: controller.snapshot().rows.filter((row) => row.environmentId && row.state !== "deleted").slice(-100).map((row) => sandboxStatus(row, controller.snapshot(), Date.now()))
+						blocks: controller.snapshot().rows.filter((row) => row.environmentId && row.state !== "deleted" && !row.archivedAt).slice(-100).map((row) => sandboxStatus(row, controller.snapshot(), Date.now()))
 					})
+				},
+				{
+					id: "archived",
+					title: "Archived sandboxes",
+					location: "archived-threads",
+					permission: "environment:maintain",
+					read: () => succeed$1(archived(controller.snapshot(), Date.now()))
 				},
 				{
 					id: "settings",

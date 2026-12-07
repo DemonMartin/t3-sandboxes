@@ -228,7 +228,7 @@ test("pin prevents clean stopped sandbox expiry and unpin permits safe deletion"
   await f.c.action(id, "stopped");
   await f.tick();
   await f.c.action(id, "pin", { pinned: true });
-  f.advance(8 * 86400000);
+  f.advance(15 * 86400000);
   await f.tick();
   assert.equal(f.row().state, "stopped");
   assert.equal(f.counts().removes, 0);
@@ -237,6 +237,44 @@ test("pin prevents clean stopped sandbox expiry and unpin permits safe deletion"
   assert.equal(f.row().state, "stopped");
   assert.equal(f.counts().removes, 0);
   assert.match(f.row().error, /deletion blocked/);
+});
+test("an unused sandbox is archived after 3 days, restorable, and deleted after 14 once backed up", async (t) => {
+  const f = await fixture(t);
+  await f.c.configure({
+    id: "test",
+    driver: "boat",
+    image: "test",
+    capabilities: { deadline: true, stopKeepsDisk: true, backupOnRemove: true },
+  });
+  const id = await f.create();
+  await f.tick();
+  await f.c.action(id, "stopped");
+  await f.tick();
+  f.advance(2 * 86400000);
+  await f.tick();
+  assert.equal(f.row().archivedAt, undefined);
+  f.advance(1 * 86400000 + 1000);
+  await f.tick();
+  assert.ok(f.row().archivedAt);
+  // Restoring puts it back and starts both clocks over.
+  await f.c.action(id, "unarchive");
+  assert.equal(f.row().archivedAt, undefined);
+  f.advance(13 * 86400000);
+  await f.tick();
+  assert.ok(f.row().archivedAt);
+  assert.equal(f.counts().removes, 0);
+  // Resuming an archived sandbox takes it out of the archive too.
+  await f.c.action(id, "running", { reason: "explicit" });
+  assert.equal(f.row().archivedAt, undefined);
+  await f.tick();
+  await f.c.action(id, "stopped");
+  await f.tick();
+  // Unpushed work (workSafe false) is still deleted: the driver backs it up first.
+  f.advance(14 * 86400000 + 1000);
+  await f.tick();
+  await f.tick();
+  assert.equal(f.counts().removes, 1);
+  assert.equal(f.row().state, "deleted");
 });
 test("limits count persisted provisioning requests and prevent simultaneous over-allocation", async (t) => {
   const f = await fixture(t);

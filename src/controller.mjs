@@ -4,7 +4,7 @@ import { randomUUID, randomBytes } from "node:crypto";
 import { atomic, safeUrl, quote, threadFileKey } from "./io.mjs";
 import { driver, bootstrap, pairingScript } from "./drivers.mjs";
 import { Guest } from "./mcp.mjs";
-import { policy, decide, deadline, effective, idleChoices } from "./policy.mjs";
+import { policy, decide, deadline, effective, idleChoices, lastUse } from "./policy.mjs";
 import { usage } from "./billing.mjs";
 import { readQuote, snapshot } from "./pricing.mjs";
 import { workspaceSafetyScript } from "./safety.mjs";
@@ -835,6 +835,11 @@ export async function createController({
           }
           row.size = size.id;
         } else if (action === "pin") row.pinned = input.pinned === true;
+        else if (action === "unarchive") {
+          // Back in the sidebar, stopped; the archive and delete clocks start over.
+          delete row.archivedAt;
+          row.lastActivity = now();
+        }
         else if (["running", "stopped", "deleted"].includes(action)) {
           if (action === "deleted" && input.confirm !== true)
             throw new Error("Confirm permanent loss of workspace and thread data");
@@ -843,6 +848,10 @@ export async function createController({
             throw new Error("Deleted sandboxes cannot be resumed.");
           // Every resume request is kept (newest 20) with what asked for it, so bursts of starts
           // can be traced to their source.
+          if (action === "running" && row.archivedAt) {
+            delete row.archivedAt;
+            row.lastActivity = now();
+          }
           if (action === "running")
             row.resumeLog = [
               ...(row.resumeLog ?? []),
@@ -937,15 +946,26 @@ export async function createController({
       }
       const pending = [];
       for (const row of state.rows) {
+        const idle = row.state === "stopped" && row.desired === "stopped" && !row.pinned;
         if (
-          row.state === "stopped" &&
-          row.desired === "stopped" &&
-          !row.pinned &&
+          idle &&
+          !row.archivedAt &&
+          state.policy.archiveDays > 0 &&
+          now() >= lastUse(row) + state.policy.archiveDays * 86400000
+        ) {
+          row.archivedAt = now();
+          await save();
+        }
+        if (
+          idle &&
           ((state.policy.deleteOnThreadDelete && row.lastThreadDeleted) ||
             (state.policy.deleteDays > 0 &&
-              now() >= row.stoppedAt + state.policy.deleteDays * 86400000))
+              now() >= lastUse(row) + state.policy.deleteDays * 86400000))
         ) {
-          if (row.retainedAt && (row.workSafe || row.rehomed)) {
+          // A driver that backs the workspace up before removing it loses nothing either.
+          const backedUp = state.profiles.find((p) => p.id === row.profile)?.capabilities
+            ?.backupOnRemove;
+          if (row.retainedAt && (row.workSafe || row.rehomed || backedUp)) {
             row.desired = "deleted";
             row.autoDeleteSafe = true;
             await save();

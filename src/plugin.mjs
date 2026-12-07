@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { timingSafeEqual } from "node:crypto";
 import { createController } from "./controller.mjs";
 import { threadFileKey } from "./io.mjs";
-import { effective, idleChoices, outlook, tone } from "./policy.mjs";
+import { effective, idleChoices, lastUse, outlook, tone } from "./policy.mjs";
 import { Guest } from "./mcp.mjs";
 import { autoLaunch, launchProject, launchSandbox } from "./launch.mjs";
 import { stageAttachments, sweepAttachments } from "./attachments.mjs";
@@ -110,6 +110,69 @@ function launchSteps(row, live = null) {
 }
 const span = (minutes) =>
   minutes >= 120 ? `${Math.round(minutes / 60)} h` : minutes >= 60 ? "1 h" : `${minutes} min`;
+const day = 86400000;
+const date = (at) => new Date(at).toISOString().slice(0, 10);
+const repositoryName = (url) => (url ?? "").replace(/\.git$/, "").split("/").at(-1);
+/** Sandboxes unused for `archiveDays`: out of the sidebar, restorable until they are deleted. */
+function archived(state, time) {
+  const rows = state.rows
+    .filter((row) => row.archivedAt && row.state !== "deleted")
+    .sort((a, b) => lastUse(b) - lastUse(a));
+  const { archiveDays, deleteDays } = state.policy;
+  return {
+    title: "Archived sandboxes",
+    blocks: [
+      {
+        id: "about",
+        kind: "text",
+        text:
+          (rows.length
+            ? `Sandbox chats unused for ${archiveDays} days leave the sidebar and wait here.`
+            : `No archived sandboxes. Sandbox chats unused for ${archiveDays} days move here.`) +
+          (deleteDays > 0
+            ? ` After ${deleteDays} days unused they are deleted; their files are backed up first.`
+            : "") +
+          " Restore puts one back in the sidebar, stopped, with its saved chat readable; Resume also starts it. Pinned sandboxes are never archived.",
+      },
+      ...(rows.length
+        ? [
+            {
+              id: "rows",
+              kind: "table",
+              columns: ["Chat", "Project", "Last used", "Deleted"],
+              rows: rows.map((row) => ({
+                id: row.id,
+                cells: [
+                  row.title ?? row.name ?? "Sandbox",
+                  row.projectTitle ?? repositoryName(row.repository),
+                  date(lastUse(row)),
+                  deleteDays > 0
+                    ? `in ${Math.max(0, Math.ceil((lastUse(row) + deleteDays * day - time) / day))} days`
+                    : "Never",
+                ],
+                actions: [
+                  action("restore", "Restore", "unarchive", { id: row.id }),
+                  action("resume", "Resume", "state", {
+                    id: row.id,
+                    state: "running",
+                    reason: "explicit",
+                  }),
+                  {
+                    ...action("delete", "Delete", "state", {
+                      id: row.id,
+                      state: "deleted",
+                      confirm: true,
+                    }),
+                    confirm: "Delete this sandbox now? Its files are backed up first.",
+                  },
+                ],
+              })),
+            },
+          ]
+        : []),
+    ],
+  };
+}
 /** The sandbox's row on its thread: state, when it will stop, and the controls for both. */
 function sandboxStatus(row, { policy, sizes, defaultSize }, time) {
   const mine = effective(policy, row);
@@ -806,6 +869,9 @@ export default {
             (input) => mutate(() => controller.action(input.id, "keep-awake", input)),
             { agent: true },
           ),
+          descriptor("unarchive", "Restore an archived sandbox to the sidebar", (input) =>
+            mutate(() => controller.action(input.id, "unarchive", input)),
+          ),
           descriptor("pin", "Pin or unpin sandbox", (input) =>
             mutate(() => controller.action(input.id, "pin", input)),
           ),
@@ -932,7 +998,11 @@ export default {
                 blocks: controller
                   .snapshot()
                   // Deleted sandboxes go first, so they cannot push live ones out of the window.
-                  .rows.filter((row) => row.environmentId && row.url && row.state !== "deleted")
+                  // Archived sandboxes have their own list, so they never crowd live ones out.
+                  .rows.filter(
+                    (row) =>
+                      row.environmentId && row.url && row.state !== "deleted" && !row.archivedAt,
+                  )
                   .slice(-100)
                   .map((row) => ({
                     id: row.id.replace(/^[0-9]/, "s$&"),
@@ -973,10 +1043,19 @@ export default {
                 title: "Managed sandboxes",
                 blocks: controller
                   .snapshot()
-                  .rows.filter((row) => row.environmentId && row.state !== "deleted")
+                  .rows.filter(
+                    (row) => row.environmentId && row.state !== "deleted" && !row.archivedAt,
+                  )
                   .slice(-100)
                   .map((row) => sandboxStatus(row, controller.snapshot(), Date.now())),
               }),
+          },
+          {
+            id: "archived",
+            title: "Archived sandboxes",
+            location: "archived-threads",
+            permission: "environment:maintain",
+            read: () => Effect.succeed(archived(controller.snapshot(), Date.now())),
           },
           {
             id: "settings",
