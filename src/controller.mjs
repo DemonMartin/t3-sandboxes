@@ -563,18 +563,40 @@ export async function createController({
         return true;
       }),
     /** The controller's copy of a sandbox thread (see refreshTranscripts), or null. */
-    transcript: async (threadId) => {
+    /** Read in pages that fit the plugin host's message limit: `cursor` is the first item's
+     * index, and `next` the cursor of the following page (null on the last). Very long item
+     * texts are shortened. */
+    transcript: async (threadId, { cursor = 0, budget = 600 * 1024 } = {}) => {
       for (const row of state.rows) {
         if (row.state === "deleted") continue;
+        let cached;
         try {
-          const cached = JSON.parse(await readFile(transcriptFile(row, threadId), "utf8"));
-          return {
-            ...cached,
-            sandboxId: row.id,
-            environmentId: row.environmentId ?? null,
-            sandboxState: row.state,
-          };
-        } catch {}
+          cached = JSON.parse(await readFile(transcriptFile(row, threadId), "utf8"));
+        } catch {
+          continue;
+        }
+        const all = Array.isArray(cached.items) ? cached.items : [];
+        const start = Number.isInteger(cursor) && cursor > 0 ? cursor : 0;
+        const items = [];
+        let used = 0;
+        let index = start;
+        for (; index < all.length; index++) {
+          let item = all[index];
+          if (typeof item?.text === "string" && item.text.length > 32768)
+            item = { ...item, text: item.text.slice(0, 32768) + "\n… (shortened)" };
+          const size = Buffer.byteLength(JSON.stringify(item));
+          if (items.length > 0 && used + size > budget) break;
+          items.push(item);
+          used += size;
+        }
+        return {
+          ...cached,
+          items,
+          next: index < all.length ? index : null,
+          sandboxId: row.id,
+          environmentId: row.environmentId ?? null,
+          sandboxState: row.state,
+        };
       }
       return null;
     },

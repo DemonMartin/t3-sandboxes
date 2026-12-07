@@ -276,6 +276,32 @@ test("an unused sandbox is archived after 3 days, restorable, and deleted after 
   assert.equal(f.counts().removes, 1);
   assert.equal(f.row().state, "deleted");
 });
+test("a saved transcript is read in pages under the host's message limit", async (t) => {
+  const f = await fixture(t);
+  const id = await f.create();
+  await f.tick();
+  const row = f.c.snapshot().rows.find((r) => r.id === id);
+  const items = Array.from({ length: 30 }, (_, position) => ({
+    position,
+    itemId: `i${position}`,
+    type: "message",
+    text: "x".repeat(100000),
+    updatedAt: "2026-12-07T00:00:00.000Z",
+  }));
+  const { threadFileKey } = await import("../src/io.mjs");
+  const dir = join(f.directory, "transcripts", row.id);
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, `${threadFileKey("thread")}.json`), JSON.stringify({ items }));
+  let cursor = 0;
+  const seen = [];
+  while (cursor !== null) {
+    const page = await f.c.transcript("thread", { cursor });
+    assert.ok(Buffer.byteLength(JSON.stringify(page)) < 900 * 1024);
+    seen.push(...page.items.map((item) => item.position));
+    cursor = page.next;
+  }
+  assert.deepEqual(seen, items.map((item) => item.position));
+});
 test("limits count persisted provisioning requests and prevent simultaneous over-allocation", async (t) => {
   const f = await fixture(t);
   await f.c.setPolicy({ maxRunning: 1 });

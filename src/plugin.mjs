@@ -57,16 +57,26 @@ const descriptor = (
     call(
       id,
       async () =>
-        (await run(
-          Object.fromEntries(
-            Object.entries(input).map(([key, value]) => [
-              key.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()),
-              value,
-            ]),
-          ),
-        )) ?? null,
+        bounded(
+          (await run(
+            Object.fromEntries(
+              Object.entries(input).map(([key, value]) => [
+                key.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()),
+                value,
+              ]),
+            ),
+          )) ?? null,
+        ),
     ),
 });
+// The host ends a plugin whose reply exceeds its 1 MiB message limit (and stops it for good after
+// a few such ends), so an oversized reply is refused here instead, as an ordinary error.
+const REPLY_LIMIT = 900 * 1024;
+function bounded(value) {
+  if (Buffer.byteLength(JSON.stringify(value)) > REPLY_LIMIT)
+    throw new Error("Reply too large for the plugin host");
+  return value;
+}
 /**
  * A launch as the steps a person waits through. Each is a status block whose tone is the
  * step's state: success (done), warning (in progress), muted (not started), danger (failed).
@@ -817,7 +827,10 @@ export default {
           descriptor(
             "transcript",
             "Read the saved copy of a sandbox thread",
-            async (input) => controller.transcript(String(input.threadId ?? "")),
+            async (input) =>
+              controller.transcript(String(input.threadId ?? ""), {
+                cursor: Number(input.cursor ?? 0),
+              }),
             { permission: "orchestration:read" },
           ),
           descriptor(

@@ -16393,17 +16393,42 @@ async function createController({ directory, secrets, source, changed = () => {}
 			return true;
 		}),
 		/** The controller's copy of a sandbox thread (see refreshTranscripts), or null. */
-		transcript: async (threadId) => {
+		/** Read in pages that fit the plugin host's message limit: `cursor` is the first item's
+		* index, and `next` the cursor of the following page (null on the last). Very long item
+		* texts are shortened. */
+		transcript: async (threadId, { cursor = 0, budget = 614400 } = {}) => {
 			for (const row of state.rows) {
 				if (row.state === "deleted") continue;
+				let cached;
 				try {
-					return {
-						...JSON.parse(await readFile(transcriptFile(row, threadId), "utf8")),
-						sandboxId: row.id,
-						environmentId: row.environmentId ?? null,
-						sandboxState: row.state
+					cached = JSON.parse(await readFile(transcriptFile(row, threadId), "utf8"));
+				} catch {
+					continue;
+				}
+				const all = Array.isArray(cached.items) ? cached.items : [];
+				const start = Number.isInteger(cursor) && cursor > 0 ? cursor : 0;
+				const items = [];
+				let used = 0;
+				let index = start;
+				for (; index < all.length; index++) {
+					let item = all[index];
+					if (typeof item?.text === "string" && item.text.length > 32768) item = {
+						...item,
+						text: item.text.slice(0, 32768) + "\n… (shortened)"
 					};
-				} catch {}
+					const size = Buffer.byteLength(JSON.stringify(item));
+					if (items.length > 0 && used + size > budget) break;
+					items.push(item);
+					used += size;
+				}
+				return {
+					...cached,
+					items,
+					next: index < all.length ? index : null,
+					sandboxId: row.id,
+					environmentId: row.environmentId ?? null,
+					sandboxState: row.state
+				};
 			}
 			return null;
 		},
@@ -17383,8 +17408,13 @@ const descriptor = (id, title, run, { agent = false, permission = "environment:m
 	description: title,
 	permission,
 	agent,
-	run: (input) => call(id, async () => await run(Object.fromEntries(Object.entries(input).map(([key, value]) => [key.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()), value]))) ?? null)
+	run: (input) => call(id, async () => bounded(await run(Object.fromEntries(Object.entries(input).map(([key, value]) => [key.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()), value]))) ?? null))
 });
+const REPLY_LIMIT = 921600;
+function bounded(value) {
+	if (Buffer.byteLength(JSON.stringify(value)) > REPLY_LIMIT) throw new Error("Reply too large for the plugin host");
+	return value;
+}
 /**
 * A launch as the steps a person waits through. Each is a status block whose tone is the
 * step's state: success (done), warning (in progress), muted (not started), danger (failed).
@@ -17987,7 +18017,7 @@ var plugin_default = {
 				descriptor("policy", "Configure sandbox policy", (input) => controller.setPolicy(input)),
 				descriptor("create", "Create sandbox", (input) => mutate(() => controller.create(input))),
 				descriptor("touch", "Count a client viewing a sandbox thread as activity", async (input) => controller.touch(String(input.environmentId ?? "")), { permission: "orchestration:read" }),
-				descriptor("transcript", "Read the saved copy of a sandbox thread", async (input) => controller.transcript(String(input.threadId ?? "")), { permission: "orchestration:read" }),
+				descriptor("transcript", "Read the saved copy of a sandbox thread", async (input) => controller.transcript(String(input.threadId ?? ""), { cursor: Number(input.cursor ?? 0) }), { permission: "orchestration:read" }),
 				descriptor("list", "List sandbox states", async () => controller.snapshot().rows.map(({ id, state, title, profile }) => ({
 					id,
 					state,
